@@ -1,0 +1,3917 @@
+<?xml version="1.0" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg version="1.1" width="1200" height="1142" onload="init(evt)" viewBox="0 0 1200 1142" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<!-- Flame graph stack visualization. See https://github.com/brendangregg/FlameGraph for latest version, and http://www.brendangregg.com/flamegraphs.html for examples. -->
+<!-- NOTES:  -->
+<defs>
+	<linearGradient id="background" y1="0" y2="1" x1="0" x2="0" >
+		<stop stop-color="#eeeeee" offset="5%" />
+		<stop stop-color="#eeeeb0" offset="95%" />
+	</linearGradient>
+</defs>
+<style type="text/css">
+	text { font-family:Verdana; font-size:12px; fill:rgb(0,0,0); }
+	#search, #ignorecase { opacity:0.1; cursor:pointer; }
+	#search:hover, #search.show, #ignorecase:hover, #ignorecase.show { opacity:1; }
+	#subtitle { text-anchor:middle; font-color:rgb(160,160,160); }
+	#title { text-anchor:middle; font-size:17px}
+	#unzoom { cursor:pointer; }
+	#frames > *:hover { stroke:black; stroke-width:0.5; cursor:pointer; }
+	.hide { display:none; }
+	.parent { opacity:0.5; }
+</style>
+<script type="text/ecmascript">
+<![CDATA[
+	"use strict";
+	var details, searchbtn, unzoombtn, matchedtxt, svg, searching, currentSearchTerm, ignorecase, ignorecaseBtn;
+	function init(evt) {
+		details = document.getElementById("details").firstChild;
+		searchbtn = document.getElementById("search");
+		ignorecaseBtn = document.getElementById("ignorecase");
+		unzoombtn = document.getElementById("unzoom");
+		matchedtxt = document.getElementById("matched");
+		svg = document.getElementsByTagName("svg")[0];
+		searching = 0;
+		currentSearchTerm = null;
+
+		// use GET parameters to restore a flamegraphs state.
+		var params = get_params();
+		if (params.x && params.y)
+			zoom(find_group(document.querySelector('[x="' + params.x + '"][y="' + params.y + '"]')));
+                if (params.s) search(params.s);
+	}
+
+	// event listeners
+	window.addEventListener("click", function(e) {
+		var target = find_group(e.target);
+		if (target) {
+			if (target.nodeName == "a") {
+				if (e.ctrlKey === false) return;
+				e.preventDefault();
+			}
+			if (target.classList.contains("parent")) unzoom(true);
+			zoom(target);
+			if (!document.querySelector('.parent')) {
+				// we have basically done a clearzoom so clear the url
+				var params = get_params();
+				if (params.x) delete params.x;
+				if (params.y) delete params.y;
+				history.replaceState(null, null, parse_params(params));
+				unzoombtn.classList.add("hide");
+				return;
+			}
+
+			// set parameters for zoom state
+			var el = target.querySelector("rect");
+			if (el && el.attributes && el.attributes.y && el.attributes._orig_x) {
+				var params = get_params()
+				params.x = el.attributes._orig_x.value;
+				params.y = el.attributes.y.value;
+				history.replaceState(null, null, parse_params(params));
+			}
+		}
+		else if (e.target.id == "unzoom") clearzoom();
+		else if (e.target.id == "search") search_prompt();
+		else if (e.target.id == "ignorecase") toggle_ignorecase();
+	}, false)
+
+	// mouse-over for info
+	// show
+	window.addEventListener("mouseover", function(e) {
+		var target = find_group(e.target);
+		if (target) details.nodeValue = "Function: " + g_to_text(target);
+	}, false)
+
+	// clear
+	window.addEventListener("mouseout", function(e) {
+		var target = find_group(e.target);
+		if (target) details.nodeValue = ' ';
+	}, false)
+
+	// ctrl-F for search
+	// ctrl-I to toggle case-sensitive search
+	window.addEventListener("keydown",function (e) {
+		if (e.keyCode === 114 || (e.ctrlKey && e.keyCode === 70)) {
+			e.preventDefault();
+			search_prompt();
+		}
+		else if (e.ctrlKey && e.keyCode === 73) {
+			e.preventDefault();
+			toggle_ignorecase();
+		}
+	}, false)
+
+	// functions
+	function get_params() {
+		var params = {};
+		var paramsarr = window.location.search.substr(1).split('&');
+		for (var i = 0; i < paramsarr.length; ++i) {
+			var tmp = paramsarr[i].split("=");
+			if (!tmp[0] || !tmp[1]) continue;
+			params[tmp[0]]  = decodeURIComponent(tmp[1]);
+		}
+		return params;
+	}
+	function parse_params(params) {
+		var uri = "?";
+		for (var key in params) {
+			uri += key + '=' + encodeURIComponent(params[key]) + '&';
+		}
+		if (uri.slice(-1) == "&")
+			uri = uri.substring(0, uri.length - 1);
+		if (uri == '?')
+			uri = window.location.href.split('?')[0];
+		return uri;
+	}
+	function find_child(node, selector) {
+		var children = node.querySelectorAll(selector);
+		if (children.length) return children[0];
+	}
+	function find_group(node) {
+		var parent = node.parentElement;
+		if (!parent) return;
+		if (parent.id == "frames") return node;
+		return find_group(parent);
+	}
+	function orig_save(e, attr, val) {
+		if (e.attributes["_orig_" + attr] != undefined) return;
+		if (e.attributes[attr] == undefined) return;
+		if (val == undefined) val = e.attributes[attr].value;
+		e.setAttribute("_orig_" + attr, val);
+	}
+	function orig_load(e, attr) {
+		if (e.attributes["_orig_"+attr] == undefined) return;
+		e.attributes[attr].value = e.attributes["_orig_" + attr].value;
+		e.removeAttribute("_orig_"+attr);
+	}
+	function g_to_text(e) {
+		var text = find_child(e, "title").firstChild.nodeValue;
+		return (text)
+	}
+	function g_to_func(e) {
+		var func = g_to_text(e);
+		// if there's any manipulation we want to do to the function
+		// name before it's searched, do it here before returning.
+		return (func);
+	}
+	function update_text(e) {
+		var r = find_child(e, "rect");
+		var t = find_child(e, "text");
+		var w = parseFloat(r.attributes.width.value) -3;
+		var txt = find_child(e, "title").textContent.replace(/\([^(]*\)$/,"");
+		t.attributes.x.value = parseFloat(r.attributes.x.value) + 3;
+
+		// Smaller than this size won't fit anything
+		if (w < 2 * 12 * 0.59) {
+			t.textContent = "";
+			return;
+		}
+
+		t.textContent = txt;
+		var sl = t.getSubStringLength(0, txt.length);
+		// check if only whitespace or if we can fit the entire string into width w
+		if (/^ *$/.test(txt) || sl < w)
+			return;
+
+		// this isn't perfect, but gives a good starting point
+		// and avoids calling getSubStringLength too often
+		var start = Math.floor((w/sl) * txt.length);
+		for (var x = start; x > 0; x = x-2) {
+			if (t.getSubStringLength(0, x + 2) <= w) {
+				t.textContent = txt.substring(0, x) + "..";
+				return;
+			}
+		}
+		t.textContent = "";
+	}
+
+	// zoom
+	function zoom_reset(e) {
+		if (e.attributes != undefined) {
+			orig_load(e, "x");
+			orig_load(e, "width");
+		}
+		if (e.childNodes == undefined) return;
+		for (var i = 0, c = e.childNodes; i < c.length; i++) {
+			zoom_reset(c[i]);
+		}
+	}
+	function zoom_child(e, x, ratio) {
+		if (e.attributes != undefined) {
+			if (e.attributes.x != undefined) {
+				orig_save(e, "x");
+				e.attributes.x.value = (parseFloat(e.attributes.x.value) - x - 10) * ratio + 10;
+				if (e.tagName == "text")
+					e.attributes.x.value = find_child(e.parentNode, "rect[x]").attributes.x.value + 3;
+			}
+			if (e.attributes.width != undefined) {
+				orig_save(e, "width");
+				e.attributes.width.value = parseFloat(e.attributes.width.value) * ratio;
+			}
+		}
+
+		if (e.childNodes == undefined) return;
+		for (var i = 0, c = e.childNodes; i < c.length; i++) {
+			zoom_child(c[i], x - 10, ratio);
+		}
+	}
+	function zoom_parent(e) {
+		if (e.attributes) {
+			if (e.attributes.x != undefined) {
+				orig_save(e, "x");
+				e.attributes.x.value = 10;
+			}
+			if (e.attributes.width != undefined) {
+				orig_save(e, "width");
+				e.attributes.width.value = parseInt(svg.width.baseVal.value) - (10 * 2);
+			}
+		}
+		if (e.childNodes == undefined) return;
+		for (var i = 0, c = e.childNodes; i < c.length; i++) {
+			zoom_parent(c[i]);
+		}
+	}
+	function zoom(node) {
+		var attr = find_child(node, "rect").attributes;
+		var width = parseFloat(attr.width.value);
+		var xmin = parseFloat(attr.x.value);
+		var xmax = parseFloat(xmin + width);
+		var ymin = parseFloat(attr.y.value);
+		var ratio = (svg.width.baseVal.value - 2 * 10) / width;
+
+		// XXX: Workaround for JavaScript float issues (fix me)
+		var fudge = 0.0001;
+
+		unzoombtn.classList.remove("hide");
+
+		var el = document.getElementById("frames").children;
+		for (var i = 0; i < el.length; i++) {
+			var e = el[i];
+			var a = find_child(e, "rect").attributes;
+			var ex = parseFloat(a.x.value);
+			var ew = parseFloat(a.width.value);
+			var upstack;
+			// Is it an ancestor
+			if (0 == 0) {
+				upstack = parseFloat(a.y.value) > ymin;
+			} else {
+				upstack = parseFloat(a.y.value) < ymin;
+			}
+			if (upstack) {
+				// Direct ancestor
+				if (ex <= xmin && (ex+ew+fudge) >= xmax) {
+					e.classList.add("parent");
+					zoom_parent(e);
+					update_text(e);
+				}
+				// not in current path
+				else
+					e.classList.add("hide");
+			}
+			// Children maybe
+			else {
+				// no common path
+				if (ex < xmin || ex + fudge >= xmax) {
+					e.classList.add("hide");
+				}
+				else {
+					zoom_child(e, xmin, ratio);
+					update_text(e);
+				}
+			}
+		}
+		search();
+	}
+	function unzoom(dont_update_text) {
+		unzoombtn.classList.add("hide");
+		var el = document.getElementById("frames").children;
+		for(var i = 0; i < el.length; i++) {
+			el[i].classList.remove("parent");
+			el[i].classList.remove("hide");
+			zoom_reset(el[i]);
+			if(!dont_update_text) update_text(el[i]);
+		}
+		search();
+	}
+	function clearzoom() {
+		unzoom();
+
+		// remove zoom state
+		var params = get_params();
+		if (params.x) delete params.x;
+		if (params.y) delete params.y;
+		history.replaceState(null, null, parse_params(params));
+	}
+
+	// search
+	function toggle_ignorecase() {
+		ignorecase = !ignorecase;
+		if (ignorecase) {
+			ignorecaseBtn.classList.add("show");
+		} else {
+			ignorecaseBtn.classList.remove("show");
+		}
+		reset_search();
+		search();
+	}
+	function reset_search() {
+		var el = document.querySelectorAll("#frames rect");
+		for (var i = 0; i < el.length; i++) {
+			orig_load(el[i], "fill")
+		}
+		var params = get_params();
+		delete params.s;
+		history.replaceState(null, null, parse_params(params));
+	}
+	function search_prompt() {
+		if (!searching) {
+			var term = prompt("Enter a search term (regexp " +
+			    "allowed, eg: ^ext4_)"
+			    + (ignorecase ? ", ignoring case" : "")
+			    + "\nPress Ctrl-i to toggle case sensitivity", "");
+			if (term != null) search(term);
+		} else {
+			reset_search();
+			searching = 0;
+			currentSearchTerm = null;
+			searchbtn.classList.remove("show");
+			searchbtn.firstChild.nodeValue = "Search"
+			matchedtxt.classList.add("hide");
+			matchedtxt.firstChild.nodeValue = ""
+		}
+	}
+	function search(term) {
+		if (term) currentSearchTerm = term;
+
+		var re = new RegExp(currentSearchTerm, ignorecase ? 'i' : '');
+		var el = document.getElementById("frames").children;
+		var matches = new Object();
+		var maxwidth = 0;
+		for (var i = 0; i < el.length; i++) {
+			var e = el[i];
+			var func = g_to_func(e);
+			var rect = find_child(e, "rect");
+			if (func == null || rect == null)
+				continue;
+
+			// Save max width. Only works as we have a root frame
+			var w = parseFloat(rect.attributes.width.value);
+			if (w > maxwidth)
+				maxwidth = w;
+
+			if (func.match(re)) {
+				// highlight
+				var x = parseFloat(rect.attributes.x.value);
+				orig_save(rect, "fill");
+				rect.attributes.fill.value = "rgb(230,0,230)";
+
+				// remember matches
+				if (matches[x] == undefined) {
+					matches[x] = w;
+				} else {
+					if (w > matches[x]) {
+						// overwrite with parent
+						matches[x] = w;
+					}
+				}
+				searching = 1;
+			}
+		}
+		if (!searching)
+			return;
+		var params = get_params();
+		params.s = currentSearchTerm;
+		history.replaceState(null, null, parse_params(params));
+
+		searchbtn.classList.add("show");
+		searchbtn.firstChild.nodeValue = "Reset Search";
+
+		// calculate percent matched, excluding vertical overlap
+		var count = 0;
+		var lastx = -1;
+		var lastw = 0;
+		var keys = Array();
+		for (k in matches) {
+			if (matches.hasOwnProperty(k))
+				keys.push(k);
+		}
+		// sort the matched frames by their x location
+		// ascending, then width descending
+		keys.sort(function(a, b){
+			return a - b;
+		});
+		// Step through frames saving only the biggest bottom-up frames
+		// thanks to the sort order. This relies on the tree property
+		// where children are always smaller than their parents.
+		var fudge = 0.0001;	// JavaScript floating point
+		for (var k in keys) {
+			var x = parseFloat(keys[k]);
+			var w = matches[keys[k]];
+			if (x >= lastx + lastw - fudge) {
+				count += w;
+				lastx = x;
+				lastw = w;
+			}
+		}
+		// display matched percent
+		matchedtxt.classList.remove("hide");
+		var pct = 100 * count / maxwidth;
+		if (pct != 100) pct = pct.toFixed(1)
+		matchedtxt.firstChild.nodeValue = "Matched: " + pct + "%";
+	}
+]]>
+</script>
+<rect x="0.0" y="0" width="1200.0" height="1142.0" fill="url(#background)"  />
+<text id="title" x="600.00" y="24" >StagingPerf.eu Watchdog Profile (2026-12-17T11:00:00.149533)</text>
+<text id="details" x="10.00" y="1125" > </text>
+<text id="unzoom" x="10.00" y="24" class="hide">Reset Zoom</text>
+<text id="search" x="1090.00" y="24" >Search</text>
+<text id="ignorecase" x="1174.00" y="24" >ic</text>
+<text id="matched" x="1090.00" y="1125" > </text>
+<g id="frames">
+<g >
+<title>oox::ppt::PowerPointImport::importDocument (3 samples, 4.92%)</title><rect x="977.2" y="581" width="58.0" height="15.0" fill="rgb(214,91,26)" rx="2" ry="2" />
+<text  x="980.21" y="591.5" >oox::p..</text>
+</g>
+<g >
+<title>XMLTextStyleContext::FillPropertySet (1 samples, 1.64%)</title><rect x="629.0" y="405" width="19.4" height="15.0" fill="rgb(214,214,8)" rx="2" ry="2" />
+<text  x="632.02" y="415.5" ></text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="919.2" y="341" width="19.3" height="15.0" fill="rgb(225,78,30)" rx="2" ry="2" />
+<text  x="922.18" y="351.5" ></text>
+</g>
+<g >
+<title>WopiStorage::downloadDocument (1 samples, 1.64%)</title><rect x="106.7" y="821" width="19.4" height="15.0" fill="rgb(223,216,2)" rx="2" ry="2" />
+<text  x="109.72" y="831.5" ></text>
+</g>
+<g >
+<title>ScViewFunc::PasteFromSystem (1 samples, 1.64%)</title><rect x="783.8" y="533" width="19.3" height="15.0" fill="rgb(248,170,0)" rx="2" ry="2" />
+<text  x="786.77" y="543.5" ></text>
+</g>
+<g >
+<title>Document::forwardToChild (1 samples, 1.64%)</title><rect x="1093.3" y="853" width="19.3" height="15.0" fill="rgb(206,156,11)" rx="2" ry="2" />
+<text  x="1096.28" y="863.5" ></text>
+</g>
+<g >
+<title>http::Session::syncRequest (3 samples, 4.92%)</title><rect x="1132.0" y="981" width="58.0" height="15.0" fill="rgb(230,10,31)" rx="2" ry="2" />
+<text  x="1134.97" y="991.5" >http::..</text>
+</g>
+<g >
+<title>drawinglayer::VectorResourceCache::graphicAnswer (1 samples, 1.64%)</title><rect x="532.3" y="645" width="19.3" height="15.0" fill="rgb(213,118,15)" rx="2" ry="2" />
+<text  x="535.30" y="655.5" ></text>
+</g>
+<g >
+<title>SfxItemSet::Put (1 samples, 1.64%)</title><rect x="1035.2" y="965" width="19.4" height="15.0" fill="rgb(237,196,11)" rx="2" ry="2" />
+<text  x="1038.25" y="975.5" ></text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="629.0" y="245" width="19.4" height="15.0" fill="rgb(207,111,25)" rx="2" ry="2" />
+<text  x="632.02" y="255.5" ></text>
+</g>
+<g >
+<title>sd::PreviewRenderer::PaintPage (1 samples, 1.64%)</title><rect x="957.9" y="709" width="19.3" height="15.0" fill="rgb(236,157,41)" rx="2" ry="2" />
+<text  x="960.87" y="719.5" ></text>
+</g>
+<g >
+<title>ScMarkArrayIter::Next (1 samples, 1.64%)</title><rect x="609.7" y="165" width="19.3" height="15.0" fill="rgb(214,229,40)" rx="2" ry="2" />
+<text  x="612.67" y="175.5" ></text>
+</g>
+<g >
+<title>ImplSVMain (3 samples, 4.92%)</title><rect x="977.2" y="997" width="58.0" height="15.0" fill="rgb(238,167,28)" rx="2" ry="2" />
+<text  x="980.21" y="1007.5" >ImplSV..</text>
+</g>
+<g >
+<title>ImpEditEngine::FormatParagraphs (1 samples, 1.64%)</title><rect x="977.2" y="261" width="19.4" height="15.0" fill="rgb(241,6,14)" rx="2" ry="2" />
+<text  x="980.21" y="271.5" ></text>
+</g>
+<g >
+<title>ImpEditEngine::CreateLines (3 samples, 4.92%)</title><rect x="899.8" y="453" width="58.1" height="15.0" fill="rgb(210,129,17)" rx="2" ry="2" />
+<text  x="902.84" y="463.5" >ImpEdi..</text>
+</g>
+<g >
+<title>oox::ppt::PresentationFragmentHandler::importSlide (1 samples, 1.64%)</title><rect x="1093.3" y="453" width="19.3" height="15.0" fill="rgb(210,121,39)" rx="2" ry="2" />
+<text  x="1096.28" y="463.5" ></text>
+</g>
+<g >
+<title>sdr::properties::BaseProperties::SetMergedItemSetAndBroadcast (1 samples, 1.64%)</title><rect x="996.6" y="341" width="19.3" height="15.0" fill="rgb(241,84,42)" rx="2" ry="2" />
+<text  x="999.56" y="351.5" ></text>
+</g>
+<g >
+<title>oox::ppt::PresentationFragmentHandler::importMasterSlides (1 samples, 1.64%)</title><rect x="977.2" y="453" width="19.4" height="15.0" fill="rgb(239,17,46)" rx="2" ry="2" />
+<text  x="980.21" y="463.5" ></text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="164.8" y="949" width="19.3" height="15.0" fill="rgb(224,3,4)" rx="2" ry="2" />
+<text  x="167.75" y="959.5" ></text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="1073.9" y="821" width="19.4" height="15.0" fill="rgb(221,8,46)" rx="2" ry="2" />
+<text  x="1076.93" y="831.5" ></text>
+</g>
+<g >
+<title>StreamSocket::handlePoll (1 samples, 1.64%)</title><rect x="106.7" y="741" width="19.4" height="15.0" fill="rgb(208,54,26)" rx="2" ry="2" />
+<text  x="109.72" y="751.5" ></text>
+</g>
+<g >
+<title>syscall (3 samples, 4.92%)</title><rect x="48.7" y="725" width="58.0" height="15.0" fill="rgb(229,139,1)" rx="2" ry="2" />
+<text  x="51.69" y="735.5" >syscall</text>
+</g>
+<g >
+<title>SdPage::CreateTitleAndLayout (1 samples, 1.64%)</title><rect x="667.7" y="277" width="19.3" height="15.0" fill="rgb(207,87,0)" rx="2" ry="2" />
+<text  x="670.70" y="287.5" ></text>
+</g>
+<g >
+<title>ScCellRangesBase::SetOnePropertyValue (2 samples, 3.28%)</title><rect x="590.3" y="277" width="38.7" height="15.0" fill="rgb(224,31,28)" rx="2" ry="2" />
+<text  x="593.33" y="287.5" >ScC..</text>
+</g>
+<g >
+<title>startMainLoop (3 samples, 4.92%)</title><rect x="977.2" y="1045" width="58.0" height="15.0" fill="rgb(226,202,21)" rx="2" ry="2" />
+<text  x="980.21" y="1055.5" >startM..</text>
+</g>
+<g >
+<title>[libcairo-lo.so.2] (1 samples, 1.64%)</title><rect x="145.4" y="453" width="19.4" height="15.0" fill="rgb(205,44,18)" rx="2" ry="2" />
+<text  x="148.41" y="463.5" ></text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="145.4" y="309" width="19.4" height="15.0" fill="rgb(220,83,20)" rx="2" ry="2" />
+<text  x="148.41" y="319.5" ></text>
+</g>
+<g >
+<title>vcl::PngImageReader::read (1 samples, 1.64%)</title><rect x="783.8" y="453" width="19.3" height="15.0" fill="rgb(253,86,6)" rx="2" ry="2" />
+<text  x="786.77" y="463.5" ></text>
+</g>
+<g >
+<title>curl_easy_perform (11 samples, 18.03%)</title><rect x="319.5" y="549" width="212.8" height="15.0" fill="rgb(213,185,46)" rx="2" ry="2" />
+<text  x="322.51" y="559.5" >curl_easy_perform</text>
+</g>
+<g >
+<title>VclContainer::setLayoutPosSize (4 samples, 6.56%)</title><rect x="880.5" y="757" width="77.4" height="15.0" fill="rgb(246,90,31)" rx="2" ry="2" />
+<text  x="883.49" y="767.5" >VclConta..</text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="532.3" y="453" width="19.3" height="15.0" fill="rgb(246,206,40)" rx="2" ry="2" />
+<text  x="535.30" y="463.5" ></text>
+</g>
+<g >
+<title>drawinglayer::processor2d::BaseProcessor2D::process (1 samples, 1.64%)</title><rect x="145.4" y="645" width="19.4" height="15.0" fill="rgb(243,212,7)" rx="2" ry="2" />
+<text  x="148.41" y="655.5" ></text>
+</g>
+<g >
+<title>comphelper::dispatchCommand (1 samples, 1.64%)</title><rect x="783.8" y="677" width="19.3" height="15.0" fill="rgb(231,31,2)" rx="2" ry="2" />
+<text  x="786.77" y="687.5" ></text>
+</g>
+<g >
+<title>SfxObjectShell::DoLoad (12 samples, 19.67%)</title><rect x="551.6" y="565" width="232.2" height="15.0" fill="rgb(208,213,40)" rx="2" ry="2" />
+<text  x="554.64" y="575.5" >SfxObjectShell::DoLoad</text>
+</g>
+<g >
+<title>non-virtual thunk to ScModelObj::getVectorResource (1 samples, 1.64%)</title><rect x="532.3" y="693" width="19.3" height="15.0" fill="rgb(234,46,36)" rx="2" ry="2" />
+<text  x="535.30" y="703.5" ></text>
+</g>
+<g >
+<title>Outliner::ImpCalcBulletFont (1 samples, 1.64%)</title><rect x="822.5" y="277" width="19.3" height="15.0" fill="rgb(223,198,1)" rx="2" ry="2" />
+<text  x="825.46" y="287.5" ></text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="222.8" y="949" width="19.3" height="15.0" fill="rgb(215,41,29)" rx="2" ry="2" />
+<text  x="225.79" y="959.5" ></text>
+</g>
+<g >
+<title>DocumentBroker::doDownloadDocument (1 samples, 1.64%)</title><rect x="106.7" y="853" width="19.4" height="15.0" fill="rgb(239,172,53)" rx="2" ry="2" />
+<text  x="109.72" y="863.5" ></text>
+</g>
+<g >
+<title>ImpEditEngine::InsertTextObject (1 samples, 1.64%)</title><rect x="996.6" y="165" width="19.3" height="15.0" fill="rgb(254,206,9)" rx="2" ry="2" />
+<text  x="999.56" y="175.5" ></text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="745.1" y="229" width="19.3" height="15.0" fill="rgb(244,129,47)" rx="2" ry="2" />
+<text  x="748.08" y="239.5" ></text>
+</g>
+<g >
+<title>oox::ppt::PresentationFragmentHandler::finalizeImport (1 samples, 1.64%)</title><rect x="1093.3" y="469" width="19.3" height="15.0" fill="rgb(208,22,39)" rx="2" ry="2" />
+<text  x="1096.28" y="479.5" ></text>
+</g>
+<g >
+<title>Application::Execute (37 samples, 60.66%)</title><rect x="261.5" y="869" width="715.7" height="15.0" fill="rgb(216,213,27)" rx="2" ry="2" />
+<text  x="264.48" y="879.5" >Application::Execute</text>
+</g>
+<g >
+<title>SvxOutlinerForwarder::GetAttribs (1 samples, 1.64%)</title><rect x="1073.9" y="949" width="19.4" height="15.0" fill="rgb(238,55,53)" rx="2" ry="2" />
+<text  x="1076.93" y="959.5" ></text>
+</g>
+<g >
+<title>oox::drawingml::TextParagraph::insertAt (2 samples, 3.28%)</title><rect x="1054.6" y="1061" width="38.7" height="15.0" fill="rgb(229,212,32)" rx="2" ry="2" />
+<text  x="1057.59" y="1071.5" >oox..</text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="1035.2" y="885" width="19.4" height="15.0" fill="rgb(224,125,44)" rx="2" ry="2" />
+<text  x="1038.25" y="895.5" ></text>
+</g>
+<g >
+<title>sd::DrawDocShell::ImportFrom (3 samples, 4.92%)</title><rect x="977.2" y="645" width="58.0" height="15.0" fill="rgb(254,180,52)" rx="2" ry="2" />
+<text  x="980.21" y="655.5" >sd::Dr..</text>
+</g>
+<g >
+<title>[libz.so.1.2.13] (1 samples, 1.64%)</title><rect x="783.8" y="389" width="19.3" height="15.0" fill="rgb(234,50,15)" rx="2" ry="2" />
+<text  x="786.77" y="399.5" ></text>
+</g>
+<g >
+<title>SwReader::Read (1 samples, 1.64%)</title><rect x="629.0" y="517" width="19.4" height="15.0" fill="rgb(228,219,25)" rx="2" ry="2" />
+<text  x="632.02" y="527.5" ></text>
+</g>
+<g >
+<title>ChildSession::_handleInput (31 samples, 50.82%)</title><rect x="261.5" y="741" width="599.6" height="15.0" fill="rgb(238,115,31)" rx="2" ry="2" />
+<text  x="264.48" y="751.5" >ChildSession::_handleInput</text>
+</g>
+<g >
+<title>ImpEditEngine::CreateLines (1 samples, 1.64%)</title><rect x="803.1" y="341" width="19.4" height="15.0" fill="rgb(214,101,44)" rx="2" ry="2" />
+<text  x="806.11" y="351.5" ></text>
+</g>
+<g >
+<title>SvxUnoTextRangeBase::getPropertyValue (1 samples, 1.64%)</title><rect x="1073.9" y="981" width="19.4" height="15.0" fill="rgb(214,108,7)" rx="2" ry="2" />
+<text  x="1076.93" y="991.5" ></text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="977.2" y="181" width="19.4" height="15.0" fill="rgb(247,52,41)" rx="2" ry="2" />
+<text  x="980.21" y="191.5" ></text>
+</g>
+<g >
+<title>SvpSalInstance::ProcessEvent (1 samples, 1.64%)</title><rect x="861.1" y="789" width="19.4" height="15.0" fill="rgb(207,128,1)" rx="2" ry="2" />
+<text  x="864.15" y="799.5" ></text>
+</g>
+<g >
+<title>Document::load (1 samples, 1.64%)</title><rect x="1093.3" y="773" width="19.3" height="15.0" fill="rgb(236,191,25)" rx="2" ry="2" />
+<text  x="1096.28" y="783.5" ></text>
+</g>
+<g >
+<title>SdrTextObj::GetFontScale (2 samples, 3.28%)</title><rect x="803.1" y="453" width="38.7" height="15.0" fill="rgb(222,132,12)" rx="2" ry="2" />
+<text  x="806.11" y="463.5" >Sdr..</text>
+</g>
+<g >
+<title>ScXMLImportWrapper::ImportFromComponent (2 samples, 3.28%)</title><rect x="590.3" y="485" width="38.7" height="15.0" fill="rgb(221,165,41)" rx="2" ry="2" />
+<text  x="593.33" y="495.5" >ScX..</text>
+</g>
+<g >
+<title>__restore_rt (3 samples, 4.92%)</title><rect x="1132.0" y="885" width="58.0" height="15.0" fill="rgb(239,64,37)" rx="2" ry="2" />
+<text  x="1134.97" y="895.5" >__rest..</text>
+</g>
+<g >
+<title>Document::onLoad (1 samples, 1.64%)</title><rect x="1093.3" y="789" width="19.3" height="15.0" fill="rgb(244,12,22)" rx="2" ry="2" />
+<text  x="1096.28" y="799.5" ></text>
+</g>
+<g >
+<title>sax_fastparser::FastSaxParserImpl::deleteUsedEvents (1 samples, 1.64%)</title><rect x="687.0" y="245" width="19.4" height="15.0" fill="rgb(242,153,13)" rx="2" ry="2" />
+<text  x="690.05" y="255.5" ></text>
+</g>
+<g >
+<title>SdXImpressDocument::InsertSdPage (1 samples, 1.64%)</title><rect x="648.4" y="341" width="19.3" height="15.0" fill="rgb(208,78,30)" rx="2" ry="2" />
+<text  x="651.36" y="351.5" ></text>
+</g>
+<g >
+<title>soffice_main (37 samples, 60.66%)</title><rect x="261.5" y="917" width="715.7" height="15.0" fill="rgb(212,166,8)" rx="2" ry="2" />
+<text  x="264.48" y="927.5" >soffice_main</text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="803.1" y="213" width="19.4" height="15.0" fill="rgb(223,144,33)" rx="2" ry="2" />
+<text  x="806.11" y="223.5" ></text>
+</g>
+<g >
+<title>WopiStorage::downloadStorageFileToLocal (1 samples, 1.64%)</title><rect x="29.3" y="869" width="19.4" height="15.0" fill="rgb(209,39,19)" rx="2" ry="2" />
+<text  x="32.34" y="879.5" ></text>
+</g>
+<g >
+<title>VclBox::setAllocation (4 samples, 6.56%)</title><rect x="880.5" y="613" width="77.4" height="15.0" fill="rgb(240,10,18)" rx="2" ry="2" />
+<text  x="883.49" y="623.5" >VclBox::..</text>
+</g>
+<g >
+<title>oox::core::FastParser::parseStream (1 samples, 1.64%)</title><rect x="184.1" y="693" width="19.3" height="15.0" fill="rgb(227,41,51)" rx="2" ry="2" />
+<text  x="187.10" y="703.5" ></text>
+</g>
+<g >
+<title>lokit_main (3 samples, 4.92%)</title><rect x="977.2" y="1061" width="58.0" height="15.0" fill="rgb(216,18,25)" rx="2" ry="2" />
+<text  x="980.21" y="1071.5" >lokit_..</text>
+</g>
+<g >
+<title>SfxItemSet::GetItemState_ForWhichID (1 samples, 1.64%)</title><rect x="667.7" y="213" width="19.3" height="15.0" fill="rgb(232,229,9)" rx="2" ry="2" />
+<text  x="670.70" y="223.5" ></text>
+</g>
+<g >
+<title>void hb_ot_map_t::apply&lt;GSUBProxy&gt; (1 samples, 1.64%)</title><rect x="184.1" y="277" width="19.3" height="15.0" fill="rgb(221,25,35)" rx="2" ry="2" />
+<text  x="187.10" y="287.5" ></text>
+</g>
+<g >
+<title>syscall (11 samples, 18.03%)</title><rect x="319.5" y="421" width="212.8" height="15.0" fill="rgb(222,220,11)" rx="2" ry="2" />
+<text  x="322.51" y="431.5" >syscall</text>
+</g>
+<g >
+<title>ImpEditEngine::FormatAndLayout (1 samples, 1.64%)</title><rect x="977.2" y="293" width="19.4" height="15.0" fill="rgb(231,129,46)" rx="2" ry="2" />
+<text  x="980.21" y="303.5" ></text>
+</g>
+<g >
+<title>SfxObjectShell::SaveTo_Impl (1 samples, 1.64%)</title><rect x="145.4" y="933" width="19.4" height="15.0" fill="rgb(206,199,54)" rx="2" ry="2" />
+<text  x="148.41" y="943.5" ></text>
+</g>
+<g >
+<title>_start (37 samples, 60.66%)</title><rect x="261.5" y="1061" width="715.7" height="15.0" fill="rgb(206,94,13)" rx="2" ry="2" />
+<text  x="264.48" y="1071.5" >_start</text>
+</g>
+<g >
+<title>sax_fastparser::FastSaxParserImpl::parseStream (3 samples, 4.92%)</title><rect x="977.2" y="501" width="58.0" height="15.0" fill="rgb(242,35,6)" rx="2" ry="2" />
+<text  x="980.21" y="511.5" >sax_fa..</text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="899.8" y="309" width="19.4" height="15.0" fill="rgb(243,226,43)" rx="2" ry="2" />
+<text  x="902.84" y="319.5" ></text>
+</g>
+<g >
+<title>drawinglayer::processor2d::CairoPixelProcessor2D::processBasePrimitive2D (1 samples, 1.64%)</title><rect x="145.4" y="629" width="19.4" height="15.0" fill="rgb(218,43,41)" rx="2" ry="2" />
+<text  x="148.41" y="639.5" ></text>
+</g>
+<g >
+<title>SvxShape::setPropertyValues (1 samples, 1.64%)</title><rect x="996.6" y="373" width="19.3" height="15.0" fill="rgb(221,82,46)" rx="2" ry="2" />
+<text  x="999.56" y="383.5" ></text>
+</g>
+<g >
+<title>oox::xls::WorkbookGlobals::~WorkbookGlobals (1 samples, 1.64%)</title><rect x="571.0" y="469" width="19.3" height="15.0" fill="rgb(217,65,32)" rx="2" ry="2" />
+<text  x="573.98" y="479.5" ></text>
+</g>
+<g >
+<title>std::_Function_handler&lt;void  (37 samples, 60.66%)</title><rect x="261.5" y="981" width="715.7" height="15.0" fill="rgb(227,98,11)" rx="2" ry="2" />
+<text  x="264.48" y="991.5" >std::_Function_handler&lt;void </text>
+</g>
+<g >
+<title>ScMyStylesImportHelper::SetStylesToRanges (2 samples, 3.28%)</title><rect x="590.3" y="389" width="38.7" height="15.0" fill="rgb(235,98,10)" rx="2" ry="2" />
+<text  x="593.33" y="399.5" >ScM..</text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="1112.6" y="1029" width="19.4" height="15.0" fill="rgb(240,107,24)" rx="2" ry="2" />
+<text  x="1115.62" y="1039.5" ></text>
+</g>
+<g >
+<title>StreamSocket::handlePoll (1 samples, 1.64%)</title><rect x="29.3" y="773" width="19.4" height="15.0" fill="rgb(230,29,7)" rx="2" ry="2" />
+<text  x="32.34" y="783.5" ></text>
+</g>
+<g >
+<title>SdrObject::SetMergedItemSetAndBroadcast (1 samples, 1.64%)</title><rect x="996.6" y="357" width="19.3" height="15.0" fill="rgb(228,193,17)" rx="2" ry="2" />
+<text  x="999.56" y="367.5" ></text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="1015.9" y="357" width="19.3" height="15.0" fill="rgb(222,13,27)" rx="2" ry="2" />
+<text  x="1018.90" y="367.5" ></text>
+</g>
+<g >
+<title>InnerYield (37 samples, 60.66%)</title><rect x="261.5" y="853" width="715.7" height="15.0" fill="rgb(207,103,34)" rx="2" ry="2" />
+<text  x="264.48" y="863.5" >InnerYield</text>
+</g>
+<g >
+<title>SwPostItMgr::GetOrCreateAnnotationWindow (1 samples, 1.64%)</title><rect x="861.1" y="741" width="19.4" height="15.0" fill="rgb(220,24,54)" rx="2" ry="2" />
+<text  x="864.15" y="751.5" ></text>
+</g>
+<g >
+<title>GraphicFilter::ImportGraphic (1 samples, 1.64%)</title><rect x="957.9" y="341" width="19.3" height="15.0" fill="rgb(223,182,40)" rx="2" ry="2" />
+<text  x="960.87" y="351.5" ></text>
+</g>
+<g >
+<title>soffice_main (1 samples, 1.64%)</title><rect x="1093.3" y="997" width="19.3" height="15.0" fill="rgb(218,122,5)" rx="2" ry="2" />
+<text  x="1096.28" y="1007.5" ></text>
+</g>
+<g >
+<title>Session::handleMessage (1 samples, 1.64%)</title><rect x="184.1" y="1013" width="19.3" height="15.0" fill="rgb(218,117,48)" rx="2" ry="2" />
+<text  x="187.10" y="1023.5" ></text>
+</g>
+<g >
+<title>SfxObjectShell::CommonSaveAs_Impl (1 samples, 1.64%)</title><rect x="841.8" y="629" width="19.3" height="15.0" fill="rgb(237,76,32)" rx="2" ry="2" />
+<text  x="844.80" y="639.5" ></text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="145.4" y="325" width="19.4" height="15.0" fill="rgb(234,104,14)" rx="2" ry="2" />
+<text  x="148.41" y="335.5" ></text>
+</g>
+<g >
+<title>oox::drawingml::TextBody::ApplyMasterTextStyle (1 samples, 1.64%)</title><rect x="1035.2" y="1061" width="19.4" height="15.0" fill="rgb(223,10,29)" rx="2" ry="2" />
+<text  x="1038.25" y="1071.5" ></text>
+</g>
+<g >
+<title>Document::forwardToChild (31 samples, 50.82%)</title><rect x="261.5" y="773" width="599.6" height="15.0" fill="rgb(246,222,9)" rx="2" ry="2" />
+<text  x="264.48" y="783.5" >Document::forwardToChild</text>
+</g>
+<g >
+<title>http::Session::syncRequest (3 samples, 4.92%)</title><rect x="48.7" y="853" width="58.0" height="15.0" fill="rgb(228,59,43)" rx="2" ry="2" />
+<text  x="51.69" y="863.5" >http::..</text>
+</g>
+<g >
+<title>SvpSalInstance::ImplYield (1 samples, 1.64%)</title><rect x="1093.3" y="901" width="19.3" height="15.0" fill="rgb(246,119,42)" rx="2" ry="2" />
+<text  x="1096.28" y="911.5" ></text>
+</g>
+<g >
+<title>std::_Hashtable&lt;unsigned short, std::pair&lt;unsigned short const, SfxPoolItem const*&gt;, std::allocator&lt;std::pair&lt;unsigned short const, SfxPoolItem const*&gt; &gt;, std::__detail::_Select1st, std::equal_to&lt;unsigned short&gt;, std::hash&lt;unsigned short&gt;, std::__detail::_Mod_range_hashing, std::__detail::_Default_ranged_hash, std::__detail::_Prime_rehash_policy, std::__detail::_Hashtable_traits&lt;false, false, true&gt; &gt;::find (1 samples, 1.64%)</title><rect x="822.5" y="213" width="19.3" height="15.0" fill="rgb(231,216,14)" rx="2" ry="2" />
+<text  x="825.46" y="223.5" ></text>
+</g>
+<g >
+<title>oox::ppt::PresentationFragmentHandler::finalizeImport (7 samples, 11.48%)</title><rect x="648.4" y="389" width="135.4" height="15.0" fill="rgb(218,126,37)" rx="2" ry="2" />
+<text  x="651.36" y="399.5" >oox::ppt::Present..</text>
+</g>
+<g >
+<title>sd::DrawDocShell::ImportFrom (1 samples, 1.64%)</title><rect x="184.1" y="805" width="19.3" height="15.0" fill="rgb(215,15,6)" rx="2" ry="2" />
+<text  x="187.10" y="815.5" ></text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="571.0" y="325" width="19.3" height="15.0" fill="rgb(216,98,17)" rx="2" ry="2" />
+<text  x="573.98" y="335.5" ></text>
+</g>
+<g >
+<title>SfxOfficeDispatch::dispatch (1 samples, 1.64%)</title><rect x="783.8" y="645" width="19.3" height="15.0" fill="rgb(244,112,5)" rx="2" ry="2" />
+<text  x="786.77" y="655.5" ></text>
+</g>
+<g >
+<title>ImpEditEngine::Calc1ColumnTextHeight (1 samples, 1.64%)</title><rect x="880.5" y="453" width="19.3" height="15.0" fill="rgb(244,57,6)" rx="2" ry="2" />
+<text  x="883.49" y="463.5" ></text>
+</g>
+<g >
+<title>SvXMLImportPropertyMapper::FillTolerantMultiPropertySet_ (2 samples, 3.28%)</title><rect x="590.3" y="309" width="38.7" height="15.0" fill="rgb(240,201,26)" rx="2" ry="2" />
+<text  x="593.33" y="319.5" >SvX..</text>
+</g>
+<g >
+<title>ImpEditEngine::ScaleContentToFitWindow (1 samples, 1.64%)</title><rect x="822.5" y="357" width="19.3" height="15.0" fill="rgb(244,182,10)" rx="2" ry="2" />
+<text  x="825.46" y="367.5" ></text>
+</g>
+<g >
+<title>SalLayoutGlyphsCache::GetLayoutGlyphs (1 samples, 1.64%)</title><rect x="919.2" y="405" width="19.3" height="15.0" fill="rgb(221,58,20)" rx="2" ry="2" />
+<text  x="922.18" y="415.5" ></text>
+</g>
+<g >
+<title>ImpEditEngine::GetAttribs (1 samples, 1.64%)</title><rect x="1073.9" y="917" width="19.4" height="15.0" fill="rgb(226,167,51)" rx="2" ry="2" />
+<text  x="1076.93" y="927.5" ></text>
+</g>
+<g >
+<title>Document::onLoad (3 samples, 4.92%)</title><rect x="977.2" y="805" width="58.0" height="15.0" fill="rgb(213,128,17)" rx="2" ry="2" />
+<text  x="980.21" y="815.5" >Docume..</text>
+</g>
+<g >
+<title>ImpEditEngine::IterateLineAreas (1 samples, 1.64%)</title><rect x="880.5" y="437" width="19.3" height="15.0" fill="rgb(254,124,8)" rx="2" ry="2" />
+<text  x="883.49" y="447.5" ></text>
+</g>
+<g >
+<title>sdr::properties::RectangleProperties::ItemSetChanged (1 samples, 1.64%)</title><rect x="996.6" y="309" width="19.3" height="15.0" fill="rgb(211,88,5)" rx="2" ry="2" />
+<text  x="999.56" y="319.5" ></text>
+</g>
+<g >
+<title>ImpEditEngine::GetAttribs (1 samples, 1.64%)</title><rect x="803.1" y="261" width="19.4" height="15.0" fill="rgb(243,213,2)" rx="2" ry="2" />
+<text  x="806.11" y="271.5" ></text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="242.1" y="1045" width="19.4" height="15.0" fill="rgb(230,57,30)" rx="2" ry="2" />
+<text  x="245.13" y="1055.5" ></text>
+</g>
+<g >
+<title>SdStyleSheet::setPropertyValues (1 samples, 1.64%)</title><rect x="1035.2" y="997" width="19.4" height="15.0" fill="rgb(221,134,35)" rx="2" ry="2" />
+<text  x="1038.25" y="1007.5" ></text>
+</g>
+<g >
+<title>oox::ppt::PPTShape::addShape (1 samples, 1.64%)</title><rect x="977.2" y="405" width="19.4" height="15.0" fill="rgb(247,80,20)" rx="2" ry="2" />
+<text  x="980.21" y="415.5" ></text>
+</g>
+<g >
+<title>GetTextArray (2 samples, 3.28%)</title><rect x="899.8" y="421" width="38.7" height="15.0" fill="rgb(228,26,12)" rx="2" ry="2" />
+<text  x="902.84" y="431.5" >Get..</text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="648.4" y="165" width="19.3" height="15.0" fill="rgb(244,188,22)" rx="2" ry="2" />
+<text  x="651.36" y="175.5" ></text>
+</g>
+<g >
+<title>sdr::contact::ViewObjectContact::getPrimitive2DSequenceSubHierarchy (1 samples, 1.64%)</title><rect x="957.9" y="597" width="19.3" height="15.0" fill="rgb(242,78,45)" rx="2" ry="2" />
+<text  x="960.87" y="607.5" ></text>
+</g>
+<g >
+<title>desktop::COKitDocumentImpl::saveAs (1 samples, 1.64%)</title><rect x="145.4" y="1045" width="19.4" height="15.0" fill="rgb(230,66,2)" rx="2" ry="2" />
+<text  x="148.41" y="1055.5" ></text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="1073.9" y="837" width="19.4" height="15.0" fill="rgb(231,221,12)" rx="2" ry="2" />
+<text  x="1076.93" y="847.5" ></text>
+</g>
+<g >
+<title>oox::core::XmlFilterBase::importFragment (1 samples, 1.64%)</title><rect x="764.4" y="325" width="19.4" height="15.0" fill="rgb(238,67,28)" rx="2" ry="2" />
+<text  x="767.43" y="335.5" ></text>
+</g>
+<g >
+<title>oox::core::XmlFilterBase::importFragment (1 samples, 1.64%)</title><rect x="764.4" y="341" width="19.4" height="15.0" fill="rgb(216,118,6)" rx="2" ry="2" />
+<text  x="767.43" y="351.5" ></text>
+</g>
+<g >
+<title>FT_Load_Glyph (1 samples, 1.64%)</title><rect x="145.4" y="389" width="19.4" height="15.0" fill="rgb(205,143,10)" rx="2" ry="2" />
+<text  x="148.41" y="399.5" ></text>
+</g>
+<g >
+<title>oox::core::FastParser::parseStream (3 samples, 4.92%)</title><rect x="977.2" y="517" width="58.0" height="15.0" fill="rgb(254,86,0)" rx="2" ry="2" />
+<text  x="980.21" y="527.5" >oox::c..</text>
+</g>
+<g >
+<title>SvxShape::removeActionLock (1 samples, 1.64%)</title><rect x="977.2" y="357" width="19.4" height="15.0" fill="rgb(245,146,31)" rx="2" ry="2" />
+<text  x="980.21" y="367.5" ></text>
+</g>
+<g >
+<title>ImpEditEngine::SetUpdateLayout (1 samples, 1.64%)</title><rect x="184.1" y="501" width="19.3" height="15.0" fill="rgb(225,76,27)" rx="2" ry="2" />
+<text  x="187.10" y="511.5" ></text>
+</g>
+<g >
+<title>SfxObjectShell::DoLoad (1 samples, 1.64%)</title><rect x="184.1" y="821" width="19.3" height="15.0" fill="rgb(208,207,31)" rx="2" ry="2" />
+<text  x="187.10" y="831.5" ></text>
+</g>
+<g >
+<title>inflate (1 samples, 1.64%)</title><rect x="957.9" y="277" width="19.3" height="15.0" fill="rgb(228,119,48)" rx="2" ry="2" />
+<text  x="960.87" y="287.5" ></text>
+</g>
+<g >
+<title>png_read_IDAT_data (1 samples, 1.64%)</title><rect x="957.9" y="293" width="19.3" height="15.0" fill="rgb(207,140,14)" rx="2" ry="2" />
+<text  x="960.87" y="303.5" ></text>
+</g>
+<g >
+<title>com::sun::star::beans::cppu_detail_getUnoType (1 samples, 1.64%)</title><rect x="764.4" y="197" width="19.4" height="15.0" fill="rgb(205,202,17)" rx="2" ry="2" />
+<text  x="767.43" y="207.5" ></text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="203.4" y="981" width="19.4" height="15.0" fill="rgb(232,164,12)" rx="2" ry="2" />
+<text  x="206.44" y="991.5" ></text>
+</g>
+<g >
+<title>oox::ppt::PresentationFragmentHandler::importMasterSlide (1 samples, 1.64%)</title><rect x="977.2" y="437" width="19.4" height="15.0" fill="rgb(251,167,16)" rx="2" ry="2" />
+<text  x="980.21" y="447.5" ></text>
+</g>
+<g >
+<title>[libcairo-lo.so.2] (1 samples, 1.64%)</title><rect x="145.4" y="533" width="19.4" height="15.0" fill="rgb(233,103,21)" rx="2" ry="2" />
+<text  x="148.41" y="543.5" ></text>
+</g>
+<g >
+<title>SfxBaseModel::load (3 samples, 4.92%)</title><rect x="977.2" y="677" width="58.0" height="15.0" fill="rgb(206,198,40)" rx="2" ry="2" />
+<text  x="980.21" y="687.5" >SfxBas..</text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="532.3" y="437" width="19.3" height="15.0" fill="rgb(247,203,23)" rx="2" ry="2" />
+<text  x="535.30" y="447.5" ></text>
+</g>
+<g >
+<title>BIO_read (1 samples, 1.64%)</title><rect x="106.7" y="597" width="19.4" height="15.0" fill="rgb(241,51,43)" rx="2" ry="2" />
+<text  x="109.72" y="607.5" ></text>
+</g>
+<g >
+<title>SvxShape::_getPropertyValue (2 samples, 3.28%)</title><rect x="803.1" y="485" width="38.7" height="15.0" fill="rgb(218,50,53)" rx="2" ry="2" />
+<text  x="806.11" y="495.5" >Svx..</text>
+</g>
+<g >
+<title>ImpEditEngine::SetText (1 samples, 1.64%)</title><rect x="996.6" y="197" width="19.3" height="15.0" fill="rgb(236,183,30)" rx="2" ry="2" />
+<text  x="999.56" y="207.5" ></text>
+</g>
+<g >
+<title>ppoll (3 samples, 4.92%)</title><rect x="1132.0" y="901" width="58.0" height="15.0" fill="rgb(222,63,6)" rx="2" ry="2" />
+<text  x="1134.97" y="911.5" >ppoll</text>
+</g>
+<g >
+<title>ImpEditEngine::CalcTextWidth (1 samples, 1.64%)</title><rect x="861.1" y="501" width="19.4" height="15.0" fill="rgb(228,184,21)" rx="2" ry="2" />
+<text  x="864.15" y="511.5" ></text>
+</g>
+<g >
+<title>ScDocShell::UpdateAllRowHeights (1 samples, 1.64%)</title><rect x="571.0" y="437" width="19.3" height="15.0" fill="rgb(246,135,16)" rx="2" ry="2" />
+<text  x="573.98" y="447.5" ></text>
+</g>
+<g >
+<title>[libcairo-lo.so.2] (1 samples, 1.64%)</title><rect x="145.4" y="405" width="19.4" height="15.0" fill="rgb(239,67,45)" rx="2" ry="2" />
+<text  x="148.41" y="415.5" ></text>
+</g>
+<g >
+<title>EditEngine::GetAttribs (1 samples, 1.64%)</title><rect x="822.5" y="261" width="19.3" height="15.0" fill="rgb(244,27,38)" rx="2" ry="2" />
+<text  x="825.46" y="271.5" ></text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="551.6" y="245" width="19.4" height="15.0" fill="rgb(226,197,31)" rx="2" ry="2" />
+<text  x="554.64" y="255.5" ></text>
+</g>
+<g >
+<title>ChildSession::_handleInput (1 samples, 1.64%)</title><rect x="184.1" y="997" width="19.3" height="15.0" fill="rgb(227,150,8)" rx="2" ry="2" />
+<text  x="187.10" y="1007.5" ></text>
+</g>
+<g >
+<title>oox::core::FastParser::parseStream (7 samples, 11.48%)</title><rect x="648.4" y="421" width="135.4" height="15.0" fill="rgb(223,70,26)" rx="2" ry="2" />
+<text  x="651.36" y="431.5" >oox::core::FastPa..</text>
+</g>
+<g >
+<title>SfxBaseModel::impl_store (1 samples, 1.64%)</title><rect x="145.4" y="997" width="19.4" height="15.0" fill="rgb(206,11,15)" rx="2" ry="2" />
+<text  x="148.41" y="1007.5" ></text>
+</g>
+<g >
+<title>drawinglayer::VectorResourceCache::writeGraphicForPixelSize (3 samples, 4.92%)</title><rect x="261.5" y="645" width="58.0" height="15.0" fill="rgb(248,134,21)" rx="2" ry="2" />
+<text  x="264.48" y="655.5" >drawin..</text>
+</g>
+<g >
+<title>SfxDispatcher::Call_Impl (1 samples, 1.64%)</title><rect x="783.8" y="597" width="19.3" height="15.0" fill="rgb(224,89,31)" rx="2" ry="2" />
+<text  x="786.77" y="607.5" ></text>
+</g>
+<g >
+<title>sc::ApplyStyleOperation::runImplementation (2 samples, 3.28%)</title><rect x="590.3" y="229" width="38.7" height="15.0" fill="rgb(238,42,27)" rx="2" ry="2" />
+<text  x="593.33" y="239.5" >sc:..</text>
+</g>
+<g >
+<title>SocketPoll::poll (5 samples, 8.20%)</title><rect x="29.3" y="965" width="96.8" height="15.0" fill="rgb(242,162,15)" rx="2" ry="2" />
+<text  x="32.34" y="975.5" >SocketPoll:..</text>
+</g>
+<g >
+<title>tls_get_more_records (1 samples, 1.64%)</title><rect x="106.7" y="629" width="19.4" height="15.0" fill="rgb(229,80,28)" rx="2" ry="2" />
+<text  x="109.72" y="639.5" ></text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="29.3" y="645" width="19.4" height="15.0" fill="rgb(244,175,44)" rx="2" ry="2" />
+<text  x="32.34" y="655.5" ></text>
+</g>
+<g >
+<title>ImplSVMain (37 samples, 60.66%)</title><rect x="261.5" y="901" width="715.7" height="15.0" fill="rgb(216,205,50)" rx="2" ry="2" />
+<text  x="264.48" y="911.5" >ImplSVMain</text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="1093.3" y="341" width="19.3" height="15.0" fill="rgb(244,33,27)" rx="2" ry="2" />
+<text  x="1096.28" y="351.5" ></text>
+</g>
+<g >
+<title>DocumentBroker::pollThread (5 samples, 8.20%)</title><rect x="29.3" y="981" width="96.8" height="15.0" fill="rgb(249,118,23)" rx="2" ry="2" />
+<text  x="32.34" y="991.5" >DocumentBro..</text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="803.1" y="197" width="19.4" height="15.0" fill="rgb(251,192,5)" rx="2" ry="2" />
+<text  x="806.11" y="207.5" ></text>
+</g>
+<g >
+<title>ImpEditEngine::FormatDoc (1 samples, 1.64%)</title><rect x="803.1" y="389" width="19.4" height="15.0" fill="rgb(239,169,32)" rx="2" ry="2" />
+<text  x="806.11" y="399.5" ></text>
+</g>
+<g >
+<title>framework::LoadEnv::startLoading (3 samples, 4.92%)</title><rect x="977.2" y="725" width="58.0" height="15.0" fill="rgb(242,120,35)" rx="2" ry="2" />
+<text  x="980.21" y="735.5" >framew..</text>
+</g>
+<g >
+<title>CairoTextRender::ImplDrawTextLayout (1 samples, 1.64%)</title><rect x="145.4" y="565" width="19.4" height="15.0" fill="rgb(229,59,24)" rx="2" ry="2" />
+<text  x="148.41" y="575.5" ></text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="725.7" y="213" width="19.4" height="15.0" fill="rgb(245,131,51)" rx="2" ry="2" />
+<text  x="728.74" y="223.5" ></text>
+</g>
+<g >
+<title>IsScriptItemValid (1 samples, 1.64%)</title><rect x="977.2" y="213" width="19.4" height="15.0" fill="rgb(250,166,48)" rx="2" ry="2" />
+<text  x="980.21" y="223.5" ></text>
+</g>
+<g >
+<title>net::pollDescriptors (3 samples, 4.92%)</title><rect x="1132.0" y="917" width="58.0" height="15.0" fill="rgb(214,32,47)" rx="2" ry="2" />
+<text  x="1134.97" y="927.5" >net::p..</text>
+</g>
+<g >
+<title>SfxObjectShell::PreDoSaveAs_Impl (1 samples, 1.64%)</title><rect x="841.8" y="613" width="19.3" height="15.0" fill="rgb(209,31,51)" rx="2" ry="2" />
+<text  x="844.80" y="623.5" ></text>
+</g>
+<g >
+<title>ImpEditEngine::SetPaperSize (1 samples, 1.64%)</title><rect x="822.5" y="389" width="19.3" height="15.0" fill="rgb(241,213,39)" rx="2" ry="2" />
+<text  x="825.46" y="399.5" ></text>
+</g>
+<g >
+<title>ssl3_read (1 samples, 1.64%)</title><rect x="106.7" y="677" width="19.4" height="15.0" fill="rgb(217,24,25)" rx="2" ry="2" />
+<text  x="109.72" y="687.5" ></text>
+</g>
+<g >
+<title>oox::core::FilterBase::filter (1 samples, 1.64%)</title><rect x="1093.3" y="581" width="19.3" height="15.0" fill="rgb(220,24,49)" rx="2" ry="2" />
+<text  x="1096.28" y="591.5" ></text>
+</g>
+<g >
+<title>ImpEditEngine::CreateLines (1 samples, 1.64%)</title><rect x="184.1" y="437" width="19.3" height="15.0" fill="rgb(247,59,24)" rx="2" ry="2" />
+<text  x="187.10" y="447.5" ></text>
+</g>
+<g >
+<title>InnerYield (3 samples, 4.92%)</title><rect x="977.2" y="949" width="58.0" height="15.0" fill="rgb(226,148,23)" rx="2" ry="2" />
+<text  x="980.21" y="959.5" >InnerY..</text>
+</g>
+<g >
+<title>SfxItemSet::GetItemState_ForWhichID (1 samples, 1.64%)</title><rect x="822.5" y="229" width="19.3" height="15.0" fill="rgb(251,183,11)" rx="2" ry="2" />
+<text  x="825.46" y="239.5" ></text>
+</g>
+<g >
+<title>oox::ppt::SlidePersist::createXShapes (2 samples, 3.28%)</title><rect x="996.6" y="453" width="38.6" height="15.0" fill="rgb(224,37,14)" rx="2" ry="2" />
+<text  x="999.56" y="463.5" >oox..</text>
+</g>
+<g >
+<title>http::Session::syncDownload (1 samples, 1.64%)</title><rect x="106.7" y="789" width="19.4" height="15.0" fill="rgb(245,30,33)" rx="2" ry="2" />
+<text  x="109.72" y="799.5" ></text>
+</g>
+<g >
+<title>sd::slidesorter::cache::QueueProcessor::ProcessRequests (1 samples, 1.64%)</title><rect x="957.9" y="773" width="19.3" height="15.0" fill="rgb(232,101,3)" rx="2" ry="2" />
+<text  x="960.87" y="783.5" ></text>
+</g>
+<g >
+<title>SfxObjectShell::CommonSaveAs_Impl (1 samples, 1.64%)</title><rect x="145.4" y="965" width="19.4" height="15.0" fill="rgb(216,220,0)" rx="2" ry="2" />
+<text  x="148.41" y="975.5" ></text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="551.6" y="229" width="19.4" height="15.0" fill="rgb(206,66,54)" rx="2" ry="2" />
+<text  x="554.64" y="239.5" ></text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="861.1" y="405" width="19.4" height="15.0" fill="rgb(219,91,32)" rx="2" ry="2" />
+<text  x="864.15" y="415.5" ></text>
+</g>
+<g >
+<title>oox::drawingml::(anonymous namespace)::ActionLockGuard::~ActionLockGuard (1 samples, 1.64%)</title><rect x="184.1" y="565" width="19.3" height="15.0" fill="rgb(213,201,1)" rx="2" ry="2" />
+<text  x="187.10" y="575.5" ></text>
+</g>
+<g >
+<title>Outliner::ImpCalcBulletArea (1 samples, 1.64%)</title><rect x="822.5" y="293" width="19.3" height="15.0" fill="rgb(214,61,43)" rx="2" ry="2" />
+<text  x="825.46" y="303.5" ></text>
+</g>
+<g >
+<title>ChildSession::paste (1 samples, 1.64%)</title><rect x="783.8" y="725" width="19.3" height="15.0" fill="rgb(205,175,4)" rx="2" ry="2" />
+<text  x="786.77" y="735.5" ></text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="164.8" y="981" width="19.3" height="15.0" fill="rgb(230,171,50)" rx="2" ry="2" />
+<text  x="167.75" y="991.5" ></text>
+</g>
+<g >
+<title>_IO_getline_info (1 samples, 1.64%)</title><rect x="222.8" y="1045" width="19.3" height="15.0" fill="rgb(227,188,35)" rx="2" ry="2" />
+<text  x="225.79" y="1055.5" ></text>
+</g>
+<g >
+<title>[libcairo-lo.so.2] (1 samples, 1.64%)</title><rect x="145.4" y="421" width="19.4" height="15.0" fill="rgb(205,19,27)" rx="2" ry="2" />
+<text  x="148.41" y="431.5" ></text>
+</g>
+<g >
+<title>sd::DrawDocShell::ImportFrom (7 samples, 11.48%)</title><rect x="648.4" y="549" width="135.4" height="15.0" fill="rgb(249,176,42)" rx="2" ry="2" />
+<text  x="651.36" y="559.5" >sd::DrawDocShell:..</text>
+</g>
+<g >
+<title>oox::core::FastParser::parseStream (1 samples, 1.64%)</title><rect x="551.6" y="437" width="19.4" height="15.0" fill="rgb(246,148,37)" rx="2" ry="2" />
+<text  x="554.64" y="447.5" ></text>
+</g>
+<g >
+<title>ScClipUtil::PasteFromClipboard (1 samples, 1.64%)</title><rect x="783.8" y="565" width="19.3" height="15.0" fill="rgb(222,6,34)" rx="2" ry="2" />
+<text  x="786.77" y="575.5" ></text>
+</g>
+<g >
+<title>bread_conv (1 samples, 1.64%)</title><rect x="106.7" y="581" width="19.4" height="15.0" fill="rgb(254,50,41)" rx="2" ry="2" />
+<text  x="109.72" y="591.5" ></text>
+</g>
+<g >
+<title>framework::Desktop::loadComponentFromURL (1 samples, 1.64%)</title><rect x="184.1" y="917" width="19.3" height="15.0" fill="rgb(207,219,29)" rx="2" ry="2" />
+<text  x="187.10" y="927.5" ></text>
+</g>
+<g >
+<title>oox::xls::(anonymous namespace)::importSheetFragments (1 samples, 1.64%)</title><rect x="551.6" y="373" width="19.4" height="15.0" fill="rgb(251,143,32)" rx="2" ry="2" />
+<text  x="554.64" y="383.5" ></text>
+</g>
+<g >
+<title>sw::DocumentStateManager::SetModified (1 samples, 1.64%)</title><rect x="629.0" y="309" width="19.4" height="15.0" fill="rgb(233,182,51)" rx="2" ry="2" />
+<text  x="632.02" y="319.5" ></text>
+</g>
+<g >
+<title>ImplWindowFrameProc (1 samples, 1.64%)</title><rect x="861.1" y="773" width="19.4" height="15.0" fill="rgb(209,218,44)" rx="2" ry="2" />
+<text  x="864.15" y="783.5" ></text>
+</g>
+<g >
+<title>http::Session::syncDownload (1 samples, 1.64%)</title><rect x="29.3" y="837" width="19.4" height="15.0" fill="rgb(253,67,27)" rx="2" ry="2" />
+<text  x="32.34" y="847.5" ></text>
+</g>
+<g >
+<title>ImpGraphic::swapIn (1 samples, 1.64%)</title><rect x="957.9" y="373" width="19.3" height="15.0" fill="rgb(252,75,40)" rx="2" ry="2" />
+<text  x="960.87" y="383.5" ></text>
+</g>
+<g >
+<title>EditEngine::GetBulletArea (1 samples, 1.64%)</title><rect x="803.1" y="325" width="19.4" height="15.0" fill="rgb(225,118,7)" rx="2" ry="2" />
+<text  x="806.11" y="335.5" ></text>
+</g>
+<g >
+<title>SvpSalInstance::DoYield (1 samples, 1.64%)</title><rect x="551.6" y="341" width="19.4" height="15.0" fill="rgb(227,107,11)" rx="2" ry="2" />
+<text  x="554.64" y="351.5" ></text>
+</g>
+<g >
+<title>sdr::contact::ViewObjectContact::getPrimitive2DSequenceSubHierarchy (1 samples, 1.64%)</title><rect x="957.9" y="581" width="19.3" height="15.0" fill="rgb(217,60,4)" rx="2" ry="2" />
+<text  x="960.87" y="591.5" ></text>
+</g>
+<g >
+<title>GraphicFilter::readPNG (1 samples, 1.64%)</title><rect x="957.9" y="325" width="19.3" height="15.0" fill="rgb(249,219,0)" rx="2" ry="2" />
+<text  x="960.87" y="335.5" ></text>
+</g>
+<g >
+<title>sax_fastparser::FastAttributeList::clear (1 samples, 1.64%)</title><rect x="725.7" y="229" width="19.4" height="15.0" fill="rgb(208,205,20)" rx="2" ry="2" />
+<text  x="728.74" y="239.5" ></text>
+</g>
+<g >
+<title>lo_documentLoadWithOptions (12 samples, 19.67%)</title><rect x="551.6" y="677" width="232.2" height="15.0" fill="rgb(235,139,6)" rx="2" ry="2" />
+<text  x="554.64" y="687.5" >lo_documentLoadWithOptions</text>
+</g>
+<g >
+<title>all (61 samples, 100%)</title><rect x="10.0" y="1093" width="1180.0" height="15.0" fill="rgb(216,29,37)" rx="2" ry="2" />
+<text  x="13.00" y="1103.5" ></text>
+</g>
+<g >
+<title>SvpSalInstance::ImplYield (3 samples, 4.92%)</title><rect x="977.2" y="917" width="58.0" height="15.0" fill="rgb(254,137,51)" rx="2" ry="2" />
+<text  x="980.21" y="927.5" >SvpSal..</text>
+</g>
+<g >
+<title>rtl_random_getBytes (1 samples, 1.64%)</title><rect x="648.4" y="245" width="19.3" height="15.0" fill="rgb(242,114,7)" rx="2" ry="2" />
+<text  x="651.36" y="255.5" ></text>
+</g>
+<g >
+<title>GfxLink::LoadNative (1 samples, 1.64%)</title><rect x="957.9" y="357" width="19.3" height="15.0" fill="rgb(253,37,4)" rx="2" ry="2" />
+<text  x="960.87" y="367.5" ></text>
+</g>
+<g >
+<title>framework::Desktop::loadComponentFromURL (12 samples, 19.67%)</title><rect x="551.6" y="661" width="232.2" height="15.0" fill="rgb(244,49,44)" rx="2" ry="2" />
+<text  x="554.64" y="671.5" >framework::Desktop::loadCompon..</text>
+</g>
+<g >
+<title>oox::PropertySet::set (1 samples, 1.64%)</title><rect x="764.4" y="213" width="19.4" height="15.0" fill="rgb(241,132,1)" rx="2" ry="2" />
+<text  x="767.43" y="223.5" ></text>
+</g>
+<g >
+<title>SdGRFFilter::Export (1 samples, 1.64%)</title><rect x="145.4" y="901" width="19.4" height="15.0" fill="rgb(227,48,35)" rx="2" ry="2" />
+<text  x="148.41" y="911.5" ></text>
+</g>
+<g >
+<title>ScViewFunc::PasteDataFormat (1 samples, 1.64%)</title><rect x="783.8" y="501" width="19.3" height="15.0" fill="rgb(223,165,7)" rx="2" ry="2" />
+<text  x="786.77" y="511.5" ></text>
+</g>
+<g >
+<title>oox::core::FastParser::parseStream (1 samples, 1.64%)</title><rect x="551.6" y="421" width="19.4" height="15.0" fill="rgb(240,134,17)" rx="2" ry="2" />
+<text  x="554.64" y="431.5" ></text>
+</g>
+<g >
+<title>accessibility::AccessibleTextHelper_Impl::Notify (1 samples, 1.64%)</title><rect x="861.1" y="613" width="19.4" height="15.0" fill="rgb(249,123,23)" rx="2" ry="2" />
+<text  x="864.15" y="623.5" ></text>
+</g>
+<g >
+<title>Outliner::ImpCalcBulletFont (1 samples, 1.64%)</title><rect x="803.1" y="293" width="19.4" height="15.0" fill="rgb(252,10,11)" rx="2" ry="2" />
+<text  x="806.11" y="303.5" ></text>
+</g>
+<g >
+<title>Document::onLoad (12 samples, 19.67%)</title><rect x="551.6" y="709" width="232.2" height="15.0" fill="rgb(252,94,48)" rx="2" ry="2" />
+<text  x="554.64" y="719.5" >Document::onLoad</text>
+</g>
+<g >
+<title>sdr::properties::DefaultProperties::SetObjectItemSet (1 samples, 1.64%)</title><rect x="996.6" y="325" width="19.3" height="15.0" fill="rgb(205,8,26)" rx="2" ry="2" />
+<text  x="999.56" y="335.5" ></text>
+</g>
+<g >
+<title>SdrPageWindow::RedrawAll (1 samples, 1.64%)</title><rect x="957.9" y="645" width="19.3" height="15.0" fill="rgb(211,45,42)" rx="2" ry="2" />
+<text  x="960.87" y="655.5" ></text>
+</g>
+<g >
+<title>[libz.so.1.2.13] (1 samples, 1.64%)</title><rect x="957.9" y="261" width="19.3" height="15.0" fill="rgb(245,201,27)" rx="2" ry="2" />
+<text  x="960.87" y="271.5" ></text>
+</g>
+<g >
+<title>DocumentBroker::addSession (4 samples, 6.56%)</title><rect x="29.3" y="917" width="77.4" height="15.0" fill="rgb(220,21,49)" rx="2" ry="2" />
+<text  x="32.34" y="927.5" >Document..</text>
+</g>
+<g >
+<title>oox::ppt::PPTShape::addShape (1 samples, 1.64%)</title><rect x="184.1" y="597" width="19.3" height="15.0" fill="rgb(205,117,21)" rx="2" ry="2" />
+<text  x="187.10" y="607.5" ></text>
+</g>
+<g >
+<title>af_latin_hints_apply (1 samples, 1.64%)</title><rect x="164.8" y="1029" width="19.3" height="15.0" fill="rgb(254,9,19)" rx="2" ry="2" />
+<text  x="167.75" y="1039.5" ></text>
+</g>
+<g >
+<title>desktop::COKitImpl::runLoop (37 samples, 60.66%)</title><rect x="261.5" y="933" width="715.7" height="15.0" fill="rgb(208,69,49)" rx="2" ry="2" />
+<text  x="264.48" y="943.5" >desktop::COKitImpl::runLoop</text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="648.4" y="181" width="19.3" height="15.0" fill="rgb(228,125,49)" rx="2" ry="2" />
+<text  x="651.36" y="191.5" ></text>
+</g>
+<g >
+<title>drawinglayer::primitive2d::GraphicPrimitive2D::create2DDecomposition (1 samples, 1.64%)</title><rect x="957.9" y="453" width="19.3" height="15.0" fill="rgb(229,209,16)" rx="2" ry="2" />
+<text  x="960.87" y="463.5" ></text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="861.1" y="389" width="19.4" height="15.0" fill="rgb(250,85,50)" rx="2" ry="2" />
+<text  x="864.15" y="399.5" ></text>
+</g>
+<g >
+<title>oox::core::FastParser::parseStream (1 samples, 1.64%)</title><rect x="764.4" y="293" width="19.4" height="15.0" fill="rgb(223,72,14)" rx="2" ry="2" />
+<text  x="767.43" y="303.5" ></text>
+</g>
+<g >
+<title>oox::core::FilterBase::filter (3 samples, 4.92%)</title><rect x="977.2" y="597" width="58.0" height="15.0" fill="rgb(229,152,33)" rx="2" ry="2" />
+<text  x="980.21" y="607.5" >oox::c..</text>
+</g>
+<g >
+<title>png_read_IDAT_data (1 samples, 1.64%)</title><rect x="783.8" y="421" width="19.3" height="15.0" fill="rgb(241,152,42)" rx="2" ry="2" />
+<text  x="786.77" y="431.5" ></text>
+</g>
+<g >
+<title>__futex_abstimed_wait_common (1 samples, 1.64%)</title><rect x="706.4" y="181" width="19.3" height="15.0" fill="rgb(252,146,0)" rx="2" ry="2" />
+<text  x="709.39" y="191.5" ></text>
+</g>
+<g >
+<title>oox::core::XmlFilterBase::importFragment (1 samples, 1.64%)</title><rect x="184.1" y="709" width="19.3" height="15.0" fill="rgb(215,100,46)" rx="2" ry="2" />
+<text  x="187.10" y="719.5" ></text>
+</g>
+<g >
+<title>SfxItemSet::GetItemState_ForWhichID (1 samples, 1.64%)</title><rect x="996.6" y="101" width="19.3" height="15.0" fill="rgb(224,84,2)" rx="2" ry="2" />
+<text  x="999.56" y="111.5" ></text>
+</g>
+<g >
+<title>oox::PropertySet::setProperties (1 samples, 1.64%)</title><rect x="1035.2" y="1013" width="19.4" height="15.0" fill="rgb(215,105,54)" rx="2" ry="2" />
+<text  x="1038.25" y="1023.5" ></text>
+</g>
+<g >
+<title>oox::core::FilterBase::filter (2 samples, 3.28%)</title><rect x="551.6" y="501" width="38.7" height="15.0" fill="rgb(206,5,32)" rx="2" ry="2" />
+<text  x="554.64" y="511.5" >oox..</text>
+</g>
+<g >
+<title>png_write_row (1 samples, 1.64%)</title><rect x="841.8" y="501" width="19.3" height="15.0" fill="rgb(211,193,15)" rx="2" ry="2" />
+<text  x="844.80" y="511.5" ></text>
+</g>
+<g >
+<title>desktop::COKitDocumentImpl::paste (1 samples, 1.64%)</title><rect x="783.8" y="709" width="19.3" height="15.0" fill="rgb(208,187,9)" rx="2" ry="2" />
+<text  x="786.77" y="719.5" ></text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="1093.3" y="357" width="19.3" height="15.0" fill="rgb(243,205,21)" rx="2" ry="2" />
+<text  x="1096.28" y="367.5" ></text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="841.8" y="389" width="19.3" height="15.0" fill="rgb(246,134,45)" rx="2" ry="2" />
+<text  x="844.80" y="399.5" ></text>
+</g>
+<g >
+<title>http::Session::syncDownload (1 samples, 1.64%)</title><rect x="29.3" y="821" width="19.4" height="15.0" fill="rgb(243,227,6)" rx="2" ry="2" />
+<text  x="32.34" y="831.5" ></text>
+</g>
+<g >
+<title>sax_fastparser::FastSaxParserImpl::parseStream (1 samples, 1.64%)</title><rect x="1093.3" y="485" width="19.3" height="15.0" fill="rgb(236,49,22)" rx="2" ry="2" />
+<text  x="1096.28" y="495.5" ></text>
+</g>
+<g >
+<title>SvpSalYieldMutex::doAcquire (1 samples, 1.64%)</title><rect x="551.6" y="309" width="19.4" height="15.0" fill="rgb(238,106,16)" rx="2" ry="2" />
+<text  x="554.64" y="319.5" ></text>
+</g>
+<g >
+<title>oox::ppt::PPTShape::addShape (2 samples, 3.28%)</title><rect x="996.6" y="437" width="38.6" height="15.0" fill="rgb(223,122,11)" rx="2" ry="2" />
+<text  x="999.56" y="447.5" >oox..</text>
+</g>
+<g >
+<title>Graphic::GetBitmap (3 samples, 4.92%)</title><rect x="261.5" y="629" width="58.0" height="15.0" fill="rgb(207,59,40)" rx="2" ry="2" />
+<text  x="264.48" y="639.5" >Graphi..</text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="106.7" y="517" width="19.4" height="15.0" fill="rgb(209,109,16)" rx="2" ry="2" />
+<text  x="109.72" y="527.5" ></text>
+</g>
+<g >
+<title>sd::View::CompleteRedraw (1 samples, 1.64%)</title><rect x="957.9" y="693" width="19.3" height="15.0" fill="rgb(234,18,1)" rx="2" ry="2" />
+<text  x="960.87" y="703.5" ></text>
+</g>
+<g >
+<title>non-virtual thunk to SvxShape::getPropertyValue (2 samples, 3.28%)</title><rect x="803.1" y="517" width="38.7" height="15.0" fill="rgb(224,91,37)" rx="2" ry="2" />
+<text  x="806.11" y="527.5" >non..</text>
+</g>
+<g >
+<title>ft_hash_num_lookup (1 samples, 1.64%)</title><rect x="164.8" y="1013" width="19.3" height="15.0" fill="rgb(240,99,35)" rx="2" ry="2" />
+<text  x="167.75" y="1023.5" ></text>
+</g>
+<g >
+<title>SfxObjectShell::DoLoad (3 samples, 4.92%)</title><rect x="977.2" y="661" width="58.0" height="15.0" fill="rgb(252,115,17)" rx="2" ry="2" />
+<text  x="980.21" y="671.5" >SfxObj..</text>
+</g>
+<g >
+<title>oox::PropertySet::getAnyProperty (1 samples, 1.64%)</title><rect x="1073.9" y="1013" width="19.4" height="15.0" fill="rgb(209,61,47)" rx="2" ry="2" />
+<text  x="1076.93" y="1023.5" ></text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="996.6" y="53" width="19.3" height="15.0" fill="rgb(219,38,3)" rx="2" ry="2" />
+<text  x="999.56" y="63.5" ></text>
+</g>
+<g >
+<title>GraphicFilter::ExportGraphic (1 samples, 1.64%)</title><rect x="532.3" y="581" width="19.3" height="15.0" fill="rgb(224,0,45)" rx="2" ry="2" />
+<text  x="535.30" y="591.5" ></text>
+</g>
+<g >
+<title>VclContainer::setLayoutPosSize (4 samples, 6.56%)</title><rect x="880.5" y="693" width="77.4" height="15.0" fill="rgb(254,141,31)" rx="2" ry="2" />
+<text  x="883.49" y="703.5" >VclConta..</text>
+</g>
+<g >
+<title>png_write_find_filter (1 samples, 1.64%)</title><rect x="532.3" y="533" width="19.3" height="15.0" fill="rgb(207,139,38)" rx="2" ry="2" />
+<text  x="535.30" y="543.5" ></text>
+</g>
+<g >
+<title>deflate (1 samples, 1.64%)</title><rect x="841.8" y="453" width="19.3" height="15.0" fill="rgb(213,170,26)" rx="2" ry="2" />
+<text  x="844.80" y="463.5" ></text>
+</g>
+<g >
+<title>ChildSession::_handleInput (3 samples, 4.92%)</title><rect x="977.2" y="837" width="58.0" height="15.0" fill="rgb(218,228,2)" rx="2" ry="2" />
+<text  x="980.21" y="847.5" >ChildS..</text>
+</g>
+<g >
+<title>XOutBitmap::ExportGraphic (1 samples, 1.64%)</title><rect x="841.8" y="549" width="19.3" height="15.0" fill="rgb(251,79,10)" rx="2" ry="2" />
+<text  x="844.80" y="559.5" ></text>
+</g>
+<g >
+<title>SdrTextObj::NbcSetOutlinerParaObjectForText (1 samples, 1.64%)</title><rect x="996.6" y="277" width="19.3" height="15.0" fill="rgb(220,127,29)" rx="2" ry="2" />
+<text  x="999.56" y="287.5" ></text>
+</g>
+<g >
+<title>Document::drainQueue (1 samples, 1.64%)</title><rect x="1093.3" y="869" width="19.3" height="15.0" fill="rgb(206,150,16)" rx="2" ry="2" />
+<text  x="1096.28" y="879.5" ></text>
+</g>
+<g >
+<title>framework::LoadEnv::start (1 samples, 1.64%)</title><rect x="184.1" y="869" width="19.3" height="15.0" fill="rgb(251,4,8)" rx="2" ry="2" />
+<text  x="187.10" y="879.5" ></text>
+</g>
+<g >
+<title>vcl::Window::setPosSizePixel (4 samples, 6.56%)</title><rect x="880.5" y="581" width="77.4" height="15.0" fill="rgb(214,143,1)" rx="2" ry="2" />
+<text  x="883.49" y="591.5" >vcl::Win..</text>
+</g>
+<g >
+<title>oox::drawingml::TextField::insertAt (1 samples, 1.64%)</title><rect x="1073.9" y="1045" width="19.4" height="15.0" fill="rgb(213,69,2)" rx="2" ry="2" />
+<text  x="1076.93" y="1055.5" ></text>
+</g>
+<g >
+<title>oox::core::XmlFilterBase::importFragment (1 samples, 1.64%)</title><rect x="687.0" y="309" width="19.4" height="15.0" fill="rgb(234,36,40)" rx="2" ry="2" />
+<text  x="690.05" y="319.5" ></text>
+</g>
+<g >
+<title>svx::vector::answerResourceCommand (1 samples, 1.64%)</title><rect x="532.3" y="661" width="19.3" height="15.0" fill="rgb(206,125,20)" rx="2" ry="2" />
+<text  x="535.30" y="671.5" ></text>
+</g>
+<g >
+<title>DocumentBroker::addSession (1 samples, 1.64%)</title><rect x="106.7" y="885" width="19.4" height="15.0" fill="rgb(254,144,9)" rx="2" ry="2" />
+<text  x="109.72" y="895.5" ></text>
+</g>
+<g >
+<title>vcl::Window::ImplPosSizeWindow (4 samples, 6.56%)</title><rect x="880.5" y="565" width="77.4" height="15.0" fill="rgb(221,105,21)" rx="2" ry="2" />
+<text  x="883.49" y="575.5" >vcl::Win..</text>
+</g>
+<g >
+<title>oox::core::XmlFilterBase::importFragment (3 samples, 4.92%)</title><rect x="977.2" y="549" width="58.0" height="15.0" fill="rgb(234,4,45)" rx="2" ry="2" />
+<text  x="980.21" y="559.5" >oox::c..</text>
+</g>
+<g >
+<title>SvXMLImport::endFastElement (1 samples, 1.64%)</title><rect x="629.0" y="453" width="19.4" height="15.0" fill="rgb(229,162,4)" rx="2" ry="2" />
+<text  x="632.02" y="463.5" ></text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="1015.9" y="341" width="19.3" height="15.0" fill="rgb(227,70,38)" rx="2" ry="2" />
+<text  x="1018.90" y="351.5" ></text>
+</g>
+<g >
+<title>sdr::contact::ObjectContactOfPageView::DoProcessDisplay (1 samples, 1.64%)</title><rect x="145.4" y="837" width="19.4" height="15.0" fill="rgb(226,77,6)" rx="2" ry="2" />
+<text  x="148.41" y="847.5" ></text>
+</g>
+<g >
+<title>framework::LoadEnv::loadComponentFromURL (3 samples, 4.92%)</title><rect x="977.2" y="741" width="58.0" height="15.0" fill="rgb(245,137,19)" rx="2" ry="2" />
+<text  x="980.21" y="751.5" >framew..</text>
+</g>
+<g >
+<title>SfxObjectShell::SaveTo_Impl (1 samples, 1.64%)</title><rect x="841.8" y="597" width="19.3" height="15.0" fill="rgb(234,206,48)" rx="2" ry="2" />
+<text  x="844.80" y="607.5" ></text>
+</g>
+<g >
+<title>hb_shape_full (1 samples, 1.64%)</title><rect x="184.1" y="341" width="19.3" height="15.0" fill="rgb(228,25,34)" rx="2" ry="2" />
+<text  x="187.10" y="351.5" ></text>
+</g>
+<g >
+<title>EditEngine::GetBulletArea (1 samples, 1.64%)</title><rect x="822.5" y="309" width="19.3" height="15.0" fill="rgb(238,60,22)" rx="2" ry="2" />
+<text  x="825.46" y="319.5" ></text>
+</g>
+<g >
+<title>http::Session::handleIncomingMessage (1 samples, 1.64%)</title><rect x="29.3" y="757" width="19.4" height="15.0" fill="rgb(251,145,4)" rx="2" ry="2" />
+<text  x="32.34" y="767.5" ></text>
+</g>
+<g >
+<title>http::Session::syncRequestImpl (3 samples, 4.92%)</title><rect x="48.7" y="821" width="58.0" height="15.0" fill="rgb(210,104,20)" rx="2" ry="2" />
+<text  x="51.69" y="831.5" >http::..</text>
+</g>
+<g >
+<title>[libz.so.1.2.13] (1 samples, 1.64%)</title><rect x="841.8" y="405" width="19.3" height="15.0" fill="rgb(214,66,23)" rx="2" ry="2" />
+<text  x="844.80" y="415.5" ></text>
+</g>
+<g >
+<title>ScXMLTableContext::endFastElement (2 samples, 3.28%)</title><rect x="590.3" y="421" width="38.7" height="15.0" fill="rgb(233,188,47)" rx="2" ry="2" />
+<text  x="593.33" y="431.5" >ScX..</text>
+</g>
+<g >
+<title>start_thread (5 samples, 8.20%)</title><rect x="29.3" y="1045" width="96.8" height="15.0" fill="rgb(254,199,31)" rx="2" ry="2" />
+<text  x="32.34" y="1055.5" >start_thread</text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="222.8" y="965" width="19.3" height="15.0" fill="rgb(207,23,24)" rx="2" ry="2" />
+<text  x="225.79" y="975.5" ></text>
+</g>
+<g >
+<title>SvpSalInstance::DoYield (37 samples, 60.66%)</title><rect x="261.5" y="837" width="715.7" height="15.0" fill="rgb(226,36,53)" rx="2" ry="2" />
+<text  x="264.48" y="847.5" >SvpSalInstance::DoYield</text>
+</g>
+<g >
+<title>SalUserEventList::DispatchUserEvents (1 samples, 1.64%)</title><rect x="861.1" y="805" width="19.4" height="15.0" fill="rgb(234,34,38)" rx="2" ry="2" />
+<text  x="864.15" y="815.5" ></text>
+</g>
+<g >
+<title>SvpSalInstance::DoYield (1 samples, 1.64%)</title><rect x="1093.3" y="917" width="19.3" height="15.0" fill="rgb(233,79,32)" rx="2" ry="2" />
+<text  x="1096.28" y="927.5" ></text>
+</g>
+<g >
+<title>SvXMLImport::parseStream (1 samples, 1.64%)</title><rect x="629.0" y="485" width="19.4" height="15.0" fill="rgb(219,215,40)" rx="2" ry="2" />
+<text  x="632.02" y="495.5" ></text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="706.4" y="149" width="19.3" height="15.0" fill="rgb(238,17,32)" rx="2" ry="2" />
+<text  x="709.39" y="159.5" ></text>
+</g>
+<g >
+<title>oox::core::FastParser::parseStream (1 samples, 1.64%)</title><rect x="687.0" y="293" width="19.4" height="15.0" fill="rgb(232,49,50)" rx="2" ry="2" />
+<text  x="690.05" y="303.5" ></text>
+</g>
+<g >
+<title>accessibility::AccessibleTextHelper_Impl::UpdateVisibleChildren (1 samples, 1.64%)</title><rect x="861.1" y="581" width="19.4" height="15.0" fill="rgb(213,81,12)" rx="2" ry="2" />
+<text  x="864.15" y="591.5" ></text>
+</g>
+<g >
+<title>SwTranslateLangSelectDlg::LangSelectTranslateHdl (11 samples, 18.03%)</title><rect x="319.5" y="661" width="212.8" height="15.0" fill="rgb(219,87,22)" rx="2" ry="2" />
+<text  x="322.51" y="671.5" >SwTranslateLangSelectDlg::La..</text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="242.1" y="1061" width="19.4" height="15.0" fill="rgb(239,0,36)" rx="2" ry="2" />
+<text  x="245.13" y="1071.5" ></text>
+</g>
+<g >
+<title>SSL_read (1 samples, 1.64%)</title><rect x="106.7" y="693" width="19.4" height="15.0" fill="rgb(226,130,7)" rx="2" ry="2" />
+<text  x="109.72" y="703.5" ></text>
+</g>
+<g >
+<title>SdrPageView::CompleteRedraw (1 samples, 1.64%)</title><rect x="145.4" y="869" width="19.4" height="15.0" fill="rgb(215,29,36)" rx="2" ry="2" />
+<text  x="148.41" y="879.5" ></text>
+</g>
+<g >
+<title>ScTable::ApplySelectionStyle (2 samples, 3.28%)</title><rect x="590.3" y="197" width="38.7" height="15.0" fill="rgb(219,185,53)" rx="2" ry="2" />
+<text  x="593.33" y="207.5" >ScT..</text>
+</g>
+<g >
+<title>framework::LoadEnv::startLoading (1 samples, 1.64%)</title><rect x="184.1" y="885" width="19.3" height="15.0" fill="rgb(220,70,24)" rx="2" ry="2" />
+<text  x="187.10" y="895.5" ></text>
+</g>
+<g >
+<title>oox::PropertySet::setProperties (1 samples, 1.64%)</title><rect x="996.6" y="405" width="19.3" height="15.0" fill="rgb(229,219,51)" rx="2" ry="2" />
+<text  x="999.56" y="415.5" ></text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="841.8" y="357" width="19.3" height="15.0" fill="rgb(217,59,18)" rx="2" ry="2" />
+<text  x="844.80" y="367.5" ></text>
+</g>
+<g >
+<title>desktop::COKitDocumentImpl::sendDialogEvent (11 samples, 18.03%)</title><rect x="319.5" y="709" width="212.8" height="15.0" fill="rgb(219,207,31)" rx="2" ry="2" />
+<text  x="322.51" y="719.5" >desktop::COKitDocumentImpl::..</text>
+</g>
+<g >
+<title>framework::LoadEnv::start (12 samples, 19.67%)</title><rect x="551.6" y="613" width="232.2" height="15.0" fill="rgb(226,157,22)" rx="2" ry="2" />
+<text  x="554.64" y="623.5" >framework::LoadEnv::start</text>
+</g>
+<g >
+<title>desktop::COKitDocumentImpl::getCommandValues (1 samples, 1.64%)</title><rect x="532.3" y="709" width="19.3" height="15.0" fill="rgb(219,15,33)" rx="2" ry="2" />
+<text  x="535.30" y="719.5" ></text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="667.7" y="165" width="19.3" height="15.0" fill="rgb(213,69,15)" rx="2" ry="2" />
+<text  x="670.70" y="175.5" ></text>
+</g>
+<g >
+<title>ScViewFunc::PasteFromSystem (1 samples, 1.64%)</title><rect x="783.8" y="517" width="19.3" height="15.0" fill="rgb(239,144,20)" rx="2" ry="2" />
+<text  x="786.77" y="527.5" ></text>
+</g>
+<g >
+<title>desktop::Desktop::Main (3 samples, 4.92%)</title><rect x="977.2" y="981" width="58.0" height="15.0" fill="rgb(239,73,26)" rx="2" ry="2" />
+<text  x="980.21" y="991.5" >deskto..</text>
+</g>
+<g >
+<title>curl_multi_poll (11 samples, 18.03%)</title><rect x="319.5" y="517" width="212.8" height="15.0" fill="rgb(226,218,1)" rx="2" ry="2" />
+<text  x="322.51" y="527.5" >curl_multi_poll</text>
+</g>
+<g >
+<title>execute_native_thread_routine (3 samples, 4.92%)</title><rect x="1132.0" y="1029" width="58.0" height="15.0" fill="rgb(225,79,13)" rx="2" ry="2" />
+<text  x="1134.97" y="1039.5" >execut..</text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="29.3" y="613" width="19.4" height="15.0" fill="rgb(233,23,0)" rx="2" ry="2" />
+<text  x="32.34" y="623.5" ></text>
+</g>
+<g >
+<title>SfxObjectShell::ImportFrom (1 samples, 1.64%)</title><rect x="184.1" y="789" width="19.3" height="15.0" fill="rgb(229,73,50)" rx="2" ry="2" />
+<text  x="187.10" y="799.5" ></text>
+</g>
+<g >
+<title>oox::ppt::PowerPointImport::filter (3 samples, 4.92%)</title><rect x="977.2" y="613" width="58.0" height="15.0" fill="rgb(217,114,5)" rx="2" ry="2" />
+<text  x="980.21" y="623.5" >oox::p..</text>
+</g>
+<g >
+<title>oox::ppt::PresentationFragmentHandler::importSlide (3 samples, 4.92%)</title><rect x="977.2" y="469" width="58.0" height="15.0" fill="rgb(245,113,38)" rx="2" ry="2" />
+<text  x="980.21" y="479.5" >oox::p..</text>
+</g>
+<g >
+<title>png_compress_IDAT (1 samples, 1.64%)</title><rect x="841.8" y="469" width="19.3" height="15.0" fill="rgb(229,177,17)" rx="2" ry="2" />
+<text  x="844.80" y="479.5" ></text>
+</g>
+<g >
+<title>inflate (1 samples, 1.64%)</title><rect x="783.8" y="405" width="19.3" height="15.0" fill="rgb(206,141,26)" rx="2" ry="2" />
+<text  x="786.77" y="415.5" ></text>
+</g>
+<g >
+<title>InterimItemWindow::Layout (4 samples, 6.56%)</title><rect x="880.5" y="773" width="77.4" height="15.0" fill="rgb(209,194,6)" rx="2" ry="2" />
+<text  x="883.49" y="783.5" >InterimI..</text>
+</g>
+<g >
+<title>drawinglayer::processor2d::CairoPixelProcessor2D::processBasePrimitive2D (1 samples, 1.64%)</title><rect x="145.4" y="693" width="19.4" height="15.0" fill="rgb(217,220,3)" rx="2" ry="2" />
+<text  x="148.41" y="703.5" ></text>
+</g>
+<g >
+<title>SvxUnoTextBase::insertControlCharacter (1 samples, 1.64%)</title><rect x="1054.6" y="1045" width="19.3" height="15.0" fill="rgb(220,95,21)" rx="2" ry="2" />
+<text  x="1057.59" y="1055.5" ></text>
+</g>
+<g >
+<title>framework::LoadEnv::loadComponentFromURL (1 samples, 1.64%)</title><rect x="184.1" y="901" width="19.3" height="15.0" fill="rgb(225,185,45)" rx="2" ry="2" />
+<text  x="187.10" y="911.5" ></text>
+</g>
+<g >
+<title>osl_get_system_random_data (1 samples, 1.64%)</title><rect x="648.4" y="229" width="19.3" height="15.0" fill="rgb(206,117,5)" rx="2" ry="2" />
+<text  x="651.36" y="239.5" ></text>
+</g>
+<g >
+<title>handleUserProfileSignal (2 samples, 3.28%)</title><rect x="261.5" y="437" width="38.7" height="15.0" fill="rgb(251,24,53)" rx="2" ry="2" />
+<text  x="264.48" y="447.5" >han..</text>
+</g>
+<g >
+<title>SdMasterPagesAccess::insertNewImpl (1 samples, 1.64%)</title><rect x="667.7" y="309" width="19.3" height="15.0" fill="rgb(240,130,4)" rx="2" ry="2" />
+<text  x="670.70" y="319.5" ></text>
+</g>
+<g >
+<title>SfxBroadcaster::Broadcast (1 samples, 1.64%)</title><rect x="861.1" y="629" width="19.4" height="15.0" fill="rgb(248,153,44)" rx="2" ry="2" />
+<text  x="864.15" y="639.5" ></text>
+</g>
+<g >
+<title>sax_fastparser::FastSaxParserImpl::parseStream (1 samples, 1.64%)</title><rect x="687.0" y="261" width="19.4" height="15.0" fill="rgb(230,37,19)" rx="2" ry="2" />
+<text  x="690.05" y="271.5" ></text>
+</g>
+<g >
+<title>SvxShape::getPropertyValueImpl (2 samples, 3.28%)</title><rect x="803.1" y="469" width="38.7" height="15.0" fill="rgb(231,101,37)" rx="2" ry="2" />
+<text  x="806.11" y="479.5" >Svx..</text>
+</g>
+<g >
+<title>SfxBroadcaster::Broadcast (2 samples, 3.28%)</title><rect x="803.1" y="629" width="38.7" height="15.0" fill="rgb(230,223,22)" rx="2" ry="2" />
+<text  x="806.11" y="639.5" >Sfx..</text>
+</g>
+<g >
+<title>oox::ppt::SlidePersist::createXShapes (1 samples, 1.64%)</title><rect x="1093.3" y="437" width="19.3" height="15.0" fill="rgb(205,141,54)" rx="2" ry="2" />
+<text  x="1096.28" y="447.5" ></text>
+</g>
+<g >
+<title>ChildSession::createVectorThumbnail (3 samples, 4.92%)</title><rect x="261.5" y="725" width="58.0" height="15.0" fill="rgb(243,114,32)" rx="2" ry="2" />
+<text  x="264.48" y="735.5" >ChildS..</text>
+</g>
+<g >
+<title>DocumentBroker::download (1 samples, 1.64%)</title><rect x="106.7" y="869" width="19.4" height="15.0" fill="rgb(217,126,5)" rx="2" ry="2" />
+<text  x="109.72" y="879.5" ></text>
+</g>
+<g >
+<title>SvpSalInstance::DoYield (3 samples, 4.92%)</title><rect x="977.2" y="933" width="58.0" height="15.0" fill="rgb(216,104,51)" rx="2" ry="2" />
+<text  x="980.21" y="943.5" >SvpSal..</text>
+</g>
+<g >
+<title>SvXMLImport::parseStream (2 samples, 3.28%)</title><rect x="590.3" y="469" width="38.7" height="15.0" fill="rgb(212,16,10)" rx="2" ry="2" />
+<text  x="593.33" y="479.5" >SvX..</text>
+</g>
+<g >
+<title>execute_native_thread_routine (5 samples, 8.20%)</title><rect x="29.3" y="1029" width="96.8" height="15.0" fill="rgb(225,121,38)" rx="2" ry="2" />
+<text  x="32.34" y="1039.5" >execute_nat..</text>
+</g>
+<g >
+<title>InnerYield (1 samples, 1.64%)</title><rect x="551.6" y="357" width="19.4" height="15.0" fill="rgb(225,108,35)" rx="2" ry="2" />
+<text  x="554.64" y="367.5" ></text>
+</g>
+<g >
+<title>FT_Outline_Copy (1 samples, 1.64%)</title><rect x="164.8" y="1061" width="19.3" height="15.0" fill="rgb(208,140,9)" rx="2" ry="2" />
+<text  x="167.75" y="1071.5" ></text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="1054.6" y="997" width="19.3" height="15.0" fill="rgb(215,47,50)" rx="2" ry="2" />
+<text  x="1057.59" y="1007.5" ></text>
+</g>
+<g >
+<title>af_glyph_hints_reload (1 samples, 1.64%)</title><rect x="145.4" y="341" width="19.4" height="15.0" fill="rgb(212,1,0)" rx="2" ry="2" />
+<text  x="148.41" y="351.5" ></text>
+</g>
+<g >
+<title>[libcairo-lo.so.2] (1 samples, 1.64%)</title><rect x="145.4" y="517" width="19.4" height="15.0" fill="rgb(241,209,43)" rx="2" ry="2" />
+<text  x="148.41" y="527.5" ></text>
+</g>
+<g >
+<title>[libcairo-lo.so.2] (1 samples, 1.64%)</title><rect x="145.4" y="501" width="19.4" height="15.0" fill="rgb(211,176,40)" rx="2" ry="2" />
+<text  x="148.41" y="511.5" ></text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="822.5" y="165" width="19.3" height="15.0" fill="rgb(225,33,40)" rx="2" ry="2" />
+<text  x="825.46" y="175.5" ></text>
+</g>
+<g >
+<title>drawinglayer::primitive2d::BufferedDecompositionPrimitive2D::get2DDecomposition (1 samples, 1.64%)</title><rect x="957.9" y="501" width="19.3" height="15.0" fill="rgb(235,107,35)" rx="2" ry="2" />
+<text  x="960.87" y="511.5" ></text>
+</g>
+<g >
+<title>ImpEditEngine::SetStyleSheet (1 samples, 1.64%)</title><rect x="996.6" y="149" width="19.3" height="15.0" fill="rgb(230,226,2)" rx="2" ry="2" />
+<text  x="999.56" y="159.5" ></text>
+</g>
+<g >
+<title>oox::drawingml::CustomShapeProperties::initializePresetDataMap (1 samples, 1.64%)</title><rect x="1093.3" y="373" width="19.3" height="15.0" fill="rgb(248,142,8)" rx="2" ry="2" />
+<text  x="1096.28" y="383.5" ></text>
+</g>
+<g >
+<title>SdrTextObj::AdjustTextFrameWidthAndHeight (1 samples, 1.64%)</title><rect x="996.6" y="245" width="19.3" height="15.0" fill="rgb(236,31,6)" rx="2" ry="2" />
+<text  x="999.56" y="255.5" ></text>
+</g>
+<g >
+<title>deflate (1 samples, 1.64%)</title><rect x="532.3" y="501" width="19.3" height="15.0" fill="rgb(212,163,3)" rx="2" ry="2" />
+<text  x="535.30" y="511.5" ></text>
+</g>
+<g >
+<title>ScDocShell::ImportFrom (2 samples, 3.28%)</title><rect x="551.6" y="549" width="38.7" height="15.0" fill="rgb(244,1,30)" rx="2" ry="2" />
+<text  x="554.64" y="559.5" >ScD..</text>
+</g>
+<g >
+<title>Application::Execute (1 samples, 1.64%)</title><rect x="1093.3" y="949" width="19.3" height="15.0" fill="rgb(240,166,24)" rx="2" ry="2" />
+<text  x="1096.28" y="959.5" ></text>
+</g>
+<g >
+<title>oox::ppt::PowerPointImport::importDocument (1 samples, 1.64%)</title><rect x="1093.3" y="565" width="19.3" height="15.0" fill="rgb(250,182,29)" rx="2" ry="2" />
+<text  x="1096.28" y="575.5" ></text>
+</g>
+<g >
+<title>sdr::properties::DefaultProperties::SetObjectItemSet (1 samples, 1.64%)</title><rect x="667.7" y="229" width="19.3" height="15.0" fill="rgb(246,41,10)" rx="2" ry="2" />
+<text  x="670.70" y="239.5" ></text>
+</g>
+<g >
+<title>XMLReader::Read (1 samples, 1.64%)</title><rect x="629.0" y="501" width="19.4" height="15.0" fill="rgb(243,89,16)" rx="2" ry="2" />
+<text  x="632.02" y="511.5" ></text>
+</g>
+<g >
+<title>start_thread (3 samples, 4.92%)</title><rect x="1132.0" y="1045" width="58.0" height="15.0" fill="rgb(222,183,21)" rx="2" ry="2" />
+<text  x="1134.97" y="1055.5" >start_..</text>
+</g>
+<g >
+<title>drawinglayer::primitive2d::SdrTextPrimitive2D::get2DDecomposition (1 samples, 1.64%)</title><rect x="145.4" y="741" width="19.4" height="15.0" fill="rgb(236,14,36)" rx="2" ry="2" />
+<text  x="148.41" y="751.5" ></text>
+</g>
+<g >
+<title>oox::drawingml::CustomShapeProperties::initializePresetDataMap (1 samples, 1.64%)</title><rect x="1015.9" y="389" width="19.3" height="15.0" fill="rgb(252,4,40)" rx="2" ry="2" />
+<text  x="1018.90" y="399.5" ></text>
+</g>
+<g >
+<title>handleUserProfileSignal (11 samples, 18.03%)</title><rect x="319.5" y="437" width="212.8" height="15.0" fill="rgb(231,158,1)" rx="2" ry="2" />
+<text  x="322.51" y="447.5" >handleUserProfileSignal</text>
+</g>
+<g >
+<title>std::condition_variable::wait (1 samples, 1.64%)</title><rect x="551.6" y="293" width="19.4" height="15.0" fill="rgb(227,120,24)" rx="2" ry="2" />
+<text  x="554.64" y="303.5" ></text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="725.7" y="181" width="19.4" height="15.0" fill="rgb(242,174,49)" rx="2" ry="2" />
+<text  x="728.74" y="191.5" ></text>
+</g>
+<g >
+<title>ImpEditEngine::FormatParagraphs (1 samples, 1.64%)</title><rect x="803.1" y="357" width="19.4" height="15.0" fill="rgb(220,222,8)" rx="2" ry="2" />
+<text  x="806.11" y="367.5" ></text>
+</g>
+<g >
+<title>SwTranslateHelper::TranslateDocumentCancellable (11 samples, 18.03%)</title><rect x="319.5" y="645" width="212.8" height="15.0" fill="rgb(226,139,30)" rx="2" ry="2" />
+<text  x="322.51" y="655.5" >SwTranslateHelper::Translate..</text>
+</g>
+<g >
+<title>framework::Desktop::loadComponentFromURL (1 samples, 1.64%)</title><rect x="1093.3" y="741" width="19.3" height="15.0" fill="rgb(208,4,43)" rx="2" ry="2" />
+<text  x="1096.28" y="751.5" ></text>
+</g>
+<g >
+<title>ImpEditEngine::ScaleContentToFitWindow (1 samples, 1.64%)</title><rect x="803.1" y="373" width="19.4" height="15.0" fill="rgb(244,138,38)" rx="2" ry="2" />
+<text  x="806.11" y="383.5" ></text>
+</g>
+<g >
+<title>remotefontconfi (4 samples, 6.56%)</title><rect x="1112.6" y="1077" width="77.4" height="15.0" fill="rgb(234,60,30)" rx="2" ry="2" />
+<text  x="1115.62" y="1087.5" >remotefo..</text>
+</g>
+<g >
+<title>ImpEditEngine::FormatDoc (1 samples, 1.64%)</title><rect x="822.5" y="373" width="19.3" height="15.0" fill="rgb(234,84,5)" rx="2" ry="2" />
+<text  x="825.46" y="383.5" ></text>
+</g>
+<g >
+<title>__memmove_avx_unaligned_erms (1 samples, 1.64%)</title><rect x="184.1" y="245" width="19.3" height="15.0" fill="rgb(248,187,44)" rx="2" ry="2" />
+<text  x="187.10" y="255.5" ></text>
+</g>
+<g >
+<title>oox::core::FastParser::parseStream (1 samples, 1.64%)</title><rect x="1093.3" y="517" width="19.3" height="15.0" fill="rgb(206,75,45)" rx="2" ry="2" />
+<text  x="1096.28" y="527.5" ></text>
+</g>
+<g >
+<title>drawinglayer::VectorResourceCache::writeResources (3 samples, 4.92%)</title><rect x="261.5" y="661" width="58.0" height="15.0" fill="rgb(212,195,5)" rx="2" ry="2" />
+<text  x="264.48" y="671.5" >drawin..</text>
+</g>
+<g >
+<title>http::Session::syncRequest (3 samples, 4.92%)</title><rect x="48.7" y="837" width="58.0" height="15.0" fill="rgb(229,56,7)" rx="2" ry="2" />
+<text  x="51.69" y="847.5" >http::..</text>
+</g>
+<g >
+<title>SfxBaseModel::load (1 samples, 1.64%)</title><rect x="1093.3" y="661" width="19.3" height="15.0" fill="rgb(217,16,27)" rx="2" ry="2" />
+<text  x="1096.28" y="671.5" ></text>
+</g>
+<g >
+<title>oox::drawingml::Shape::createAndInsert (1 samples, 1.64%)</title><rect x="184.1" y="581" width="19.3" height="15.0" fill="rgb(223,63,23)" rx="2" ry="2" />
+<text  x="187.10" y="591.5" ></text>
+</g>
+<g >
+<title>oox::ppt::PresentationFragmentHandler::importSlide (2 samples, 3.28%)</title><rect x="706.4" y="325" width="38.7" height="15.0" fill="rgb(253,87,50)" rx="2" ry="2" />
+<text  x="709.39" y="335.5" >oox..</text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="861.1" y="373" width="19.4" height="15.0" fill="rgb(244,58,13)" rx="2" ry="2" />
+<text  x="864.15" y="383.5" ></text>
+</g>
+<g >
+<title>GetTextArray (1 samples, 1.64%)</title><rect x="184.1" y="405" width="19.3" height="15.0" fill="rgb(212,131,52)" rx="2" ry="2" />
+<text  x="187.10" y="415.5" ></text>
+</g>
+<g >
+<title>hash_bucket (1 samples, 1.64%)</title><rect x="164.8" y="997" width="19.3" height="15.0" fill="rgb(222,210,18)" rx="2" ry="2" />
+<text  x="167.75" y="1007.5" ></text>
+</g>
+<g >
+<title>sd::(anonymous namespace)::SlideHasher::addProperties (2 samples, 3.28%)</title><rect x="803.1" y="533" width="38.7" height="15.0" fill="rgb(232,26,42)" rx="2" ry="2" />
+<text  x="806.11" y="543.5" >sd:..</text>
+</g>
+<g >
+<title>af_latin_hints_apply (1 samples, 1.64%)</title><rect x="145.4" y="357" width="19.4" height="15.0" fill="rgb(214,139,13)" rx="2" ry="2" />
+<text  x="148.41" y="367.5" ></text>
+</g>
+<g >
+<title>_IO_default_uflow (1 samples, 1.64%)</title><rect x="222.8" y="1029" width="19.3" height="15.0" fill="rgb(210,116,0)" rx="2" ry="2" />
+<text  x="225.79" y="1039.5" ></text>
+</g>
+<g >
+<title>OutputDevice::ImplLayout (1 samples, 1.64%)</title><rect x="184.1" y="373" width="19.3" height="15.0" fill="rgb(249,176,15)" rx="2" ry="2" />
+<text  x="187.10" y="383.5" ></text>
+</g>
+<g >
+<title>oox::core::ContextHandler2Helper::implCreateChildContext (1 samples, 1.64%)</title><rect x="764.4" y="245" width="19.4" height="15.0" fill="rgb(218,189,38)" rx="2" ry="2" />
+<text  x="767.43" y="255.5" ></text>
+</g>
+<g >
+<title>ImpEditEngine::FormatDoc (4 samples, 6.56%)</title><rect x="880.5" y="485" width="77.4" height="15.0" fill="rgb(251,145,35)" rx="2" ry="2" />
+<text  x="883.49" y="495.5" >ImpEditE..</text>
+</g>
+<g >
+<title>oox::drawingml::Shape::createAndInsert (2 samples, 3.28%)</title><rect x="996.6" y="421" width="38.6" height="15.0" fill="rgb(236,48,41)" rx="2" ry="2" />
+<text  x="999.56" y="431.5" >oox..</text>
+</g>
+<g >
+<title>sd::slidesorter::cache::QueueProcessor::ProcessOneRequest (1 samples, 1.64%)</title><rect x="957.9" y="757" width="19.3" height="15.0" fill="rgb(239,62,45)" rx="2" ry="2" />
+<text  x="960.87" y="767.5" ></text>
+</g>
+<g >
+<title>desktop::COKitImpl::runLoop (1 samples, 1.64%)</title><rect x="1093.3" y="1013" width="19.3" height="15.0" fill="rgb(230,64,48)" rx="2" ry="2" />
+<text  x="1096.28" y="1023.5" ></text>
+</g>
+<g >
+<title>tls_default_read_n (1 samples, 1.64%)</title><rect x="106.7" y="613" width="19.4" height="15.0" fill="rgb(243,199,44)" rx="2" ry="2" />
+<text  x="109.72" y="623.5" ></text>
+</g>
+<g >
+<title>SvpSalInstance::ImplYield (1 samples, 1.64%)</title><rect x="551.6" y="325" width="19.4" height="15.0" fill="rgb(219,73,3)" rx="2" ry="2" />
+<text  x="554.64" y="335.5" ></text>
+</g>
+<g >
+<title>inflate (2 samples, 3.28%)</title><rect x="261.5" y="485" width="38.7" height="15.0" fill="rgb(234,25,37)" rx="2" ry="2" />
+<text  x="264.48" y="495.5" >inf..</text>
+</g>
+<g >
+<title>easy_perform.constprop.0 (11 samples, 18.03%)</title><rect x="319.5" y="533" width="212.8" height="15.0" fill="rgb(209,75,50)" rx="2" ry="2" />
+<text  x="322.51" y="543.5" >easy_perform.constprop.0</text>
+</g>
+<g >
+<title>ImpEditEngine::CalcParaWidth (1 samples, 1.64%)</title><rect x="861.1" y="485" width="19.4" height="15.0" fill="rgb(241,164,48)" rx="2" ry="2" />
+<text  x="864.15" y="495.5" ></text>
+</g>
+<g >
+<title>std::condition_variable::wait (1 samples, 1.64%)</title><rect x="706.4" y="213" width="19.3" height="15.0" fill="rgb(231,4,2)" rx="2" ry="2" />
+<text  x="709.39" y="223.5" ></text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="687.0" y="181" width="19.4" height="15.0" fill="rgb(234,103,25)" rx="2" ry="2" />
+<text  x="690.05" y="191.5" ></text>
+</g>
+<g >
+<title>SfxObjectShell::APISaveAs_Impl (1 samples, 1.64%)</title><rect x="145.4" y="981" width="19.4" height="15.0" fill="rgb(242,47,34)" rx="2" ry="2" />
+<text  x="148.41" y="991.5" ></text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="164.8" y="965" width="19.3" height="15.0" fill="rgb(249,168,37)" rx="2" ry="2" />
+<text  x="167.75" y="975.5" ></text>
+</g>
+<g >
+<title>[libz.so.1.2.13] (1 samples, 1.64%)</title><rect x="532.3" y="485" width="19.3" height="15.0" fill="rgb(229,168,31)" rx="2" ry="2" />
+<text  x="535.30" y="495.5" ></text>
+</g>
+<g >
+<title>OutputDevice::GetPartialTextArray (1 samples, 1.64%)</title><rect x="899.8" y="389" width="19.4" height="15.0" fill="rgb(221,151,51)" rx="2" ry="2" />
+<text  x="902.84" y="399.5" ></text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="822.5" y="197" width="19.3" height="15.0" fill="rgb(250,211,38)" rx="2" ry="2" />
+<text  x="825.46" y="207.5" ></text>
+</g>
+<g >
+<title>KitSocketPoll::kitPoll (1 samples, 1.64%)</title><rect x="184.1" y="1061" width="19.3" height="15.0" fill="rgb(233,29,18)" rx="2" ry="2" />
+<text  x="187.10" y="1071.5" ></text>
+</g>
+<g >
+<title>SfxObjectShell::PreDoSaveAs_Impl (1 samples, 1.64%)</title><rect x="145.4" y="949" width="19.4" height="15.0" fill="rgb(224,31,33)" rx="2" ry="2" />
+<text  x="148.41" y="959.5" ></text>
+</g>
+<g >
+<title>SfxItemSet::GetItemState_ForWhichID (1 samples, 1.64%)</title><rect x="590.3" y="133" width="19.4" height="15.0" fill="rgb(251,50,0)" rx="2" ry="2" />
+<text  x="593.33" y="143.5" ></text>
+</g>
+<g >
+<title>http::Response::saveBodyToFile (1 samples, 1.64%)</title><rect x="29.3" y="725" width="19.4" height="15.0" fill="rgb(250,153,32)" rx="2" ry="2" />
+<text  x="32.34" y="735.5" ></text>
+</g>
+<g >
+<title>SvXMLImport::endFastElement (2 samples, 3.28%)</title><rect x="590.3" y="437" width="38.7" height="15.0" fill="rgb(231,37,47)" rx="2" ry="2" />
+<text  x="593.33" y="447.5" >SvX..</text>
+</g>
+<g >
+<title>InnerYield (1 samples, 1.64%)</title><rect x="1093.3" y="933" width="19.3" height="15.0" fill="rgb(245,175,21)" rx="2" ry="2" />
+<text  x="1096.28" y="943.5" ></text>
+</g>
+<g >
+<title>af_autofitter_load_glyph (1 samples, 1.64%)</title><rect x="145.4" y="373" width="19.4" height="15.0" fill="rgb(224,60,43)" rx="2" ry="2" />
+<text  x="148.41" y="383.5" ></text>
+</g>
+<g >
+<title>SvxAccessibleTextAdapter::GetParaBounds (1 samples, 1.64%)</title><rect x="861.1" y="517" width="19.4" height="15.0" fill="rgb(230,77,4)" rx="2" ry="2" />
+<text  x="864.15" y="527.5" ></text>
+</g>
+<g >
+<title>oox::ppt::SlidePersist::createXShapes (1 samples, 1.64%)</title><rect x="977.2" y="421" width="19.4" height="15.0" fill="rgb(234,209,47)" rx="2" ry="2" />
+<text  x="980.21" y="431.5" ></text>
+</g>
+<g >
+<title>SwPostItMgr::LayoutPostIts (1 samples, 1.64%)</title><rect x="861.1" y="757" width="19.4" height="15.0" fill="rgb(247,8,1)" rx="2" ry="2" />
+<text  x="864.15" y="767.5" ></text>
+</g>
+<g >
+<title>sd::UpdateSlideContentHashes (2 samples, 3.28%)</title><rect x="803.1" y="597" width="38.7" height="15.0" fill="rgb(251,59,42)" rx="2" ry="2" />
+<text  x="806.11" y="607.5" >sd:..</text>
+</g>
+<g >
+<title>ChildSession::saveAs (3 samples, 4.92%)</title><rect x="803.1" y="725" width="58.0" height="15.0" fill="rgb(217,213,16)" rx="2" ry="2" />
+<text  x="806.11" y="735.5" >ChildS..</text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="977.2" y="197" width="19.4" height="15.0" fill="rgb(235,127,46)" rx="2" ry="2" />
+<text  x="980.21" y="207.5" ></text>
+</g>
+<g >
+<title>png_read_IDAT_data (2 samples, 3.28%)</title><rect x="261.5" y="501" width="38.7" height="15.0" fill="rgb(241,51,31)" rx="2" ry="2" />
+<text  x="264.48" y="511.5" >png..</text>
+</g>
+<g >
+<title>EditEngine::SetText (1 samples, 1.64%)</title><rect x="996.6" y="213" width="19.3" height="15.0" fill="rgb(221,110,25)" rx="2" ry="2" />
+<text  x="999.56" y="223.5" ></text>
+</g>
+<g >
+<title>accessibility::AccessibleEditableTextPara::implGetBounds (1 samples, 1.64%)</title><rect x="861.1" y="533" width="19.4" height="15.0" fill="rgb(235,195,9)" rx="2" ry="2" />
+<text  x="864.15" y="543.5" ></text>
+</g>
+<g >
+<title>GraphicFilter::ImportGraphic (3 samples, 4.92%)</title><rect x="261.5" y="549" width="58.0" height="15.0" fill="rgb(238,62,49)" rx="2" ry="2" />
+<text  x="264.48" y="559.5" >Graphi..</text>
+</g>
+<g >
+<title>SfxObjectShell::ImportFrom (7 samples, 11.48%)</title><rect x="648.4" y="533" width="135.4" height="15.0" fill="rgb(249,43,28)" rx="2" ry="2" />
+<text  x="651.36" y="543.5" >SfxObjectShell::I..</text>
+</g>
+<g >
+<title>SwUnoCursorHelper::SetCursorAttr (1 samples, 1.64%)</title><rect x="629.0" y="341" width="19.4" height="15.0" fill="rgb(247,23,33)" rx="2" ry="2" />
+<text  x="632.02" y="351.5" ></text>
+</g>
+<g >
+<title>http::Response::readData (1 samples, 1.64%)</title><rect x="29.3" y="741" width="19.4" height="15.0" fill="rgb(213,97,4)" rx="2" ry="2" />
+<text  x="32.34" y="751.5" ></text>
+</g>
+<g >
+<title>std::__basic_file&lt;char&gt;::xsputn_2 (1 samples, 1.64%)</title><rect x="29.3" y="677" width="19.4" height="15.0" fill="rgb(210,145,47)" rx="2" ry="2" />
+<text  x="32.34" y="687.5" ></text>
+</g>
+<g >
+<title>linguistic::http::post (11 samples, 18.03%)</title><rect x="319.5" y="581" width="212.8" height="15.0" fill="rgb(245,134,8)" rx="2" ry="2" />
+<text  x="322.51" y="591.5" >linguistic::http::post</text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="571.0" y="341" width="19.3" height="15.0" fill="rgb(245,100,49)" rx="2" ry="2" />
+<text  x="573.98" y="351.5" ></text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="1035.2" y="917" width="19.4" height="15.0" fill="rgb(235,20,5)" rx="2" ry="2" />
+<text  x="1038.25" y="927.5" ></text>
+</g>
+<g >
+<title>SwLayouter::ClearMovedFwdFrames (1 samples, 1.64%)</title><rect x="629.0" y="277" width="19.4" height="15.0" fill="rgb(234,159,10)" rx="2" ry="2" />
+<text  x="632.02" y="287.5" ></text>
+</g>
+<g >
+<title>ImpGraphic::getBitmap (1 samples, 1.64%)</title><rect x="957.9" y="405" width="19.3" height="15.0" fill="rgb(211,95,5)" rx="2" ry="2" />
+<text  x="960.87" y="415.5" ></text>
+</g>
+<g >
+<title>ContentAttribs::SetStyleSheet (1 samples, 1.64%)</title><rect x="996.6" y="117" width="19.3" height="15.0" fill="rgb(205,161,35)" rx="2" ry="2" />
+<text  x="999.56" y="127.5" ></text>
+</g>
+<g >
+<title>Document::load (1 samples, 1.64%)</title><rect x="184.1" y="949" width="19.3" height="15.0" fill="rgb(222,158,53)" rx="2" ry="2" />
+<text  x="187.10" y="959.5" ></text>
+</g>
+<g >
+<title>ImpEditEngine::SetPaperSize (4 samples, 6.56%)</title><rect x="880.5" y="501" width="77.4" height="15.0" fill="rgb(235,178,29)" rx="2" ry="2" />
+<text  x="883.49" y="511.5" >ImpEditE..</text>
+</g>
+<g >
+<title>drawinglayer::processor2d::BaseProcessor2D::process (1 samples, 1.64%)</title><rect x="145.4" y="709" width="19.4" height="15.0" fill="rgb(237,148,9)" rx="2" ry="2" />
+<text  x="148.41" y="719.5" ></text>
+</g>
+<g >
+<title>SfxItemSet::GetItemState_ForIter (1 samples, 1.64%)</title><rect x="996.6" y="85" width="19.3" height="15.0" fill="rgb(210,111,15)" rx="2" ry="2" />
+<text  x="999.56" y="95.5" ></text>
+</g>
+<g >
+<title>SdXShape::getPropertyValue (2 samples, 3.28%)</title><rect x="803.1" y="501" width="38.7" height="15.0" fill="rgb(247,43,25)" rx="2" ry="2" />
+<text  x="806.11" y="511.5" >SdX..</text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="184.1" y="197" width="19.3" height="15.0" fill="rgb(249,33,33)" rx="2" ry="2" />
+<text  x="187.10" y="207.5" ></text>
+</g>
+<g >
+<title>desktop::Desktop::Main (37 samples, 60.66%)</title><rect x="261.5" y="885" width="715.7" height="15.0" fill="rgb(250,223,24)" rx="2" ry="2" />
+<text  x="264.48" y="895.5" >desktop::Desktop::Main</text>
+</g>
+<g >
+<title>SwUnoCursorHelper::SetPropertyValues (1 samples, 1.64%)</title><rect x="629.0" y="357" width="19.4" height="15.0" fill="rgb(234,69,5)" rx="2" ry="2" />
+<text  x="632.02" y="367.5" ></text>
+</g>
+<g >
+<title>ChildSession::loadDocument (12 samples, 19.67%)</title><rect x="551.6" y="725" width="232.2" height="15.0" fill="rgb(241,75,40)" rx="2" ry="2" />
+<text  x="554.64" y="735.5" >ChildSession::loadDocument</text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="706.4" y="133" width="19.3" height="15.0" fill="rgb(250,33,20)" rx="2" ry="2" />
+<text  x="709.39" y="143.5" ></text>
+</g>
+<g >
+<title>ChildSession::saveAs (1 samples, 1.64%)</title><rect x="145.4" y="1061" width="19.4" height="15.0" fill="rgb(212,20,29)" rx="2" ry="2" />
+<text  x="148.41" y="1071.5" ></text>
+</g>
+<g >
+<title>[libcairo-lo.so.2] (1 samples, 1.64%)</title><rect x="145.4" y="437" width="19.4" height="15.0" fill="rgb(219,203,23)" rx="2" ry="2" />
+<text  x="148.41" y="447.5" ></text>
+</g>
+<g >
+<title>malloc (1 samples, 1.64%)</title><rect x="203.4" y="1029" width="19.4" height="15.0" fill="rgb(239,73,28)" rx="2" ry="2" />
+<text  x="206.44" y="1039.5" ></text>
+</g>
+<g >
+<title>forkit_main (37 samples, 60.66%)</title><rect x="261.5" y="1013" width="715.7" height="15.0" fill="rgb(220,29,20)" rx="2" ry="2" />
+<text  x="264.48" y="1023.5" >forkit_main</text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="222.8" y="981" width="19.3" height="15.0" fill="rgb(217,109,9)" rx="2" ry="2" />
+<text  x="225.79" y="991.5" ></text>
+</g>
+<g >
+<title>soffice_main (3 samples, 4.92%)</title><rect x="977.2" y="1013" width="58.0" height="15.0" fill="rgb(244,78,17)" rx="2" ry="2" />
+<text  x="980.21" y="1023.5" >soffic..</text>
+</g>
+<g >
+<title>sc::VectorContent::getVectorResource (1 samples, 1.64%)</title><rect x="532.3" y="677" width="19.3" height="15.0" fill="rgb(250,160,22)" rx="2" ry="2" />
+<text  x="535.30" y="687.5" ></text>
+</g>
+<g >
+<title>sd::(anonymous namespace)::SlideHasher::addShapes (2 samples, 3.28%)</title><rect x="803.1" y="549" width="38.7" height="15.0" fill="rgb(222,25,41)" rx="2" ry="2" />
+<text  x="806.11" y="559.5" >sd:..</text>
+</g>
+<g >
+<title>SdGRFFilter::Export (1 samples, 1.64%)</title><rect x="841.8" y="565" width="19.3" height="15.0" fill="rgb(237,209,22)" rx="2" ry="2" />
+<text  x="844.80" y="575.5" ></text>
+</g>
+<g >
+<title>[libz.so.1.2.13] (1 samples, 1.64%)</title><rect x="532.3" y="469" width="19.3" height="15.0" fill="rgb(240,79,22)" rx="2" ry="2" />
+<text  x="535.30" y="479.5" ></text>
+</g>
+<g >
+<title>ImpEditEngine::CalcTextHeight (1 samples, 1.64%)</title><rect x="880.5" y="469" width="19.3" height="15.0" fill="rgb(247,29,12)" rx="2" ry="2" />
+<text  x="883.49" y="479.5" ></text>
+</g>
+<g >
+<title>apply_forward (1 samples, 1.64%)</title><rect x="184.1" y="261" width="19.3" height="15.0" fill="rgb(239,30,22)" rx="2" ry="2" />
+<text  x="187.10" y="271.5" ></text>
+</g>
+<g >
+<title>png_compress_IDAT (1 samples, 1.64%)</title><rect x="532.3" y="517" width="19.3" height="15.0" fill="rgb(219,163,50)" rx="2" ry="2" />
+<text  x="535.30" y="527.5" ></text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="880.5" y="405" width="19.3" height="15.0" fill="rgb(205,38,9)" rx="2" ry="2" />
+<text  x="883.49" y="415.5" ></text>
+</g>
+<g >
+<title>GenericSalLayout::LayoutText (1 samples, 1.64%)</title><rect x="184.1" y="357" width="19.3" height="15.0" fill="rgb(225,133,9)" rx="2" ry="2" />
+<text  x="187.10" y="367.5" ></text>
+</g>
+<g >
+<title>ImpGraphic::ensureAvailable (1 samples, 1.64%)</title><rect x="957.9" y="389" width="19.3" height="15.0" fill="rgb(253,157,42)" rx="2" ry="2" />
+<text  x="960.87" y="399.5" ></text>
+</g>
+<g >
+<title>oox::ppt::PresentationFragmentHandler::importSlide (1 samples, 1.64%)</title><rect x="184.1" y="629" width="19.3" height="15.0" fill="rgb(241,94,10)" rx="2" ry="2" />
+<text  x="187.10" y="639.5" ></text>
+</g>
+<g >
+<title>sd::slidesorter::cache::BitmapFactory::CreateBitmap (1 samples, 1.64%)</title><rect x="957.9" y="741" width="19.3" height="15.0" fill="rgb(249,134,22)" rx="2" ry="2" />
+<text  x="960.87" y="751.5" ></text>
+</g>
+<g >
+<title>oox::ppt::PPTShape::addShape (1 samples, 1.64%)</title><rect x="1093.3" y="421" width="19.3" height="15.0" fill="rgb(237,79,20)" rx="2" ry="2" />
+<text  x="1096.28" y="431.5" ></text>
+</g>
+<g >
+<title>SfxObjectShell::ImportFrom (1 samples, 1.64%)</title><rect x="1093.3" y="613" width="19.3" height="15.0" fill="rgb(227,201,12)" rx="2" ry="2" />
+<text  x="1096.28" y="623.5" ></text>
+</g>
+<g >
+<title>SdrPageView::CompleteRedraw (1 samples, 1.64%)</title><rect x="957.9" y="661" width="19.3" height="15.0" fill="rgb(244,5,8)" rx="2" ry="2" />
+<text  x="960.87" y="671.5" ></text>
+</g>
+<g >
+<title>oox::core::XmlFilterBase::importFragment (2 samples, 3.28%)</title><rect x="706.4" y="293" width="38.7" height="15.0" fill="rgb(249,148,50)" rx="2" ry="2" />
+<text  x="709.39" y="303.5" >oox..</text>
+</g>
+<g >
+<title>EditEngine::SetUpdateLayout (1 samples, 1.64%)</title><rect x="861.1" y="677" width="19.4" height="15.0" fill="rgb(227,228,17)" rx="2" ry="2" />
+<text  x="864.15" y="687.5" ></text>
+</g>
+<g >
+<title>oox::core::FilterBase::filter (7 samples, 11.48%)</title><rect x="648.4" y="501" width="135.4" height="15.0" fill="rgb(211,157,22)" rx="2" ry="2" />
+<text  x="651.36" y="511.5" >oox::core::Filter..</text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="184.1" y="213" width="19.3" height="15.0" fill="rgb(247,159,5)" rx="2" ry="2" />
+<text  x="187.10" y="223.5" ></text>
+</g>
+<g >
+<title>oox::ppt::PresentationFragmentHandler::finalizeImport (1 samples, 1.64%)</title><rect x="184.1" y="645" width="19.3" height="15.0" fill="rgb(227,199,47)" rx="2" ry="2" />
+<text  x="187.10" y="655.5" ></text>
+</g>
+<g >
+<title>SdPage::CreatePresObj (1 samples, 1.64%)</title><rect x="667.7" y="245" width="19.3" height="15.0" fill="rgb(221,63,7)" rx="2" ry="2" />
+<text  x="670.70" y="255.5" ></text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="745.1" y="213" width="19.3" height="15.0" fill="rgb(208,227,14)" rx="2" ry="2" />
+<text  x="748.08" y="223.5" ></text>
+</g>
+<g >
+<title>framework::LoadEnv::start (3 samples, 4.92%)</title><rect x="977.2" y="709" width="58.0" height="15.0" fill="rgb(226,55,30)" rx="2" ry="2" />
+<text  x="980.21" y="719.5" >framew..</text>
+</g>
+<g >
+<title>SfxObjectShell::DoLoad (1 samples, 1.64%)</title><rect x="1093.3" y="645" width="19.3" height="15.0" fill="rgb(234,164,26)" rx="2" ry="2" />
+<text  x="1096.28" y="655.5" ></text>
+</g>
+<g >
+<title>docbroker (7 samples, 11.48%)</title><rect x="10.0" y="1077" width="135.4" height="15.0" fill="rgb(209,159,7)" rx="2" ry="2" />
+<text  x="13.00" y="1087.5" >docbroker</text>
+</g>
+<g >
+<title>Document::drainQueue (1 samples, 1.64%)</title><rect x="184.1" y="1045" width="19.3" height="15.0" fill="rgb(231,28,3)" rx="2" ry="2" />
+<text  x="187.10" y="1055.5" ></text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="551.6" y="213" width="19.4" height="15.0" fill="rgb(229,178,45)" rx="2" ry="2" />
+<text  x="554.64" y="223.5" ></text>
+</g>
+<g >
+<title>SvxShape::removeActionLock (1 samples, 1.64%)</title><rect x="184.1" y="549" width="19.3" height="15.0" fill="rgb(213,221,4)" rx="2" ry="2" />
+<text  x="187.10" y="559.5" ></text>
+</g>
+<g >
+<title>ScClipUtil::PasteFromTransferable (1 samples, 1.64%)</title><rect x="783.8" y="549" width="19.3" height="15.0" fill="rgb(217,116,8)" rx="2" ry="2" />
+<text  x="786.77" y="559.5" ></text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="919.2" y="357" width="19.3" height="15.0" fill="rgb(223,105,36)" rx="2" ry="2" />
+<text  x="922.18" y="367.5" ></text>
+</g>
+<g >
+<title>comphelper::dispatchCommand (1 samples, 1.64%)</title><rect x="783.8" y="661" width="19.3" height="15.0" fill="rgb(213,54,51)" rx="2" ry="2" />
+<text  x="786.77" y="671.5" ></text>
+</g>
+<g >
+<title>oox::ppt::PresentationFragmentHandler::importSlide (1 samples, 1.64%)</title><rect x="764.4" y="357" width="19.4" height="15.0" fill="rgb(227,176,11)" rx="2" ry="2" />
+<text  x="767.43" y="367.5" ></text>
+</g>
+<g >
+<title>png_read_row (1 samples, 1.64%)</title><rect x="783.8" y="437" width="19.3" height="15.0" fill="rgb(220,214,43)" rx="2" ry="2" />
+<text  x="786.77" y="447.5" ></text>
+</g>
+<g >
+<title>GfxLink::LoadNative (3 samples, 4.92%)</title><rect x="261.5" y="565" width="58.0" height="15.0" fill="rgb(242,0,38)" rx="2" ry="2" />
+<text  x="264.48" y="575.5" >GfxLin..</text>
+</g>
+<g >
+<title>sc::Operation::run (2 samples, 3.28%)</title><rect x="590.3" y="245" width="38.7" height="15.0" fill="rgb(230,21,18)" rx="2" ry="2" />
+<text  x="593.33" y="255.5" >sc:..</text>
+</g>
+<g >
+<title>oox::ppt::PresentationFragmentHandler::importSlide (7 samples, 11.48%)</title><rect x="648.4" y="373" width="135.4" height="15.0" fill="rgb(245,1,9)" rx="2" ry="2" />
+<text  x="651.36" y="383.5" >oox::ppt::Present..</text>
+</g>
+<g >
+<title>sax_fastparser::FastSaxParserImpl::parseStream (7 samples, 11.48%)</title><rect x="648.4" y="405" width="135.4" height="15.0" fill="rgb(250,131,1)" rx="2" ry="2" />
+<text  x="651.36" y="415.5" >sax_fastparser::F..</text>
+</g>
+<g >
+<title>kitbroker (50 samples, 81.97%)</title><rect x="145.4" y="1077" width="967.2" height="15.0" fill="rgb(246,37,52)" rx="2" ry="2" />
+<text  x="148.41" y="1087.5" >kitbroker</text>
+</g>
+<g >
+<title>oox::core::FastParser::parseStream (1 samples, 1.64%)</title><rect x="764.4" y="309" width="19.4" height="15.0" fill="rgb(205,197,51)" rx="2" ry="2" />
+<text  x="767.43" y="319.5" ></text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="667.7" y="149" width="19.3" height="15.0" fill="rgb(249,161,27)" rx="2" ry="2" />
+<text  x="670.70" y="159.5" ></text>
+</g>
+<g >
+<title>ScTable::SetOptimalHeight (1 samples, 1.64%)</title><rect x="571.0" y="405" width="19.3" height="15.0" fill="rgb(210,50,47)" rx="2" ry="2" />
+<text  x="573.98" y="415.5" ></text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="532.3" y="421" width="19.3" height="15.0" fill="rgb(215,60,19)" rx="2" ry="2" />
+<text  x="535.30" y="431.5" ></text>
+</g>
+<g >
+<title>oox::ppt::SlidePersist::createXShapes (1 samples, 1.64%)</title><rect x="184.1" y="613" width="19.3" height="15.0" fill="rgb(250,184,4)" rx="2" ry="2" />
+<text  x="187.10" y="623.5" ></text>
+</g>
+<g >
+<title>[libz.so.1.2.13] (1 samples, 1.64%)</title><rect x="841.8" y="421" width="19.3" height="15.0" fill="rgb(206,71,36)" rx="2" ry="2" />
+<text  x="844.80" y="431.5" ></text>
+</g>
+<g >
+<title>PreviewSession::attach (1 samples, 1.64%)</title><rect x="106.7" y="901" width="19.4" height="15.0" fill="rgb(245,198,23)" rx="2" ry="2" />
+<text  x="109.72" y="911.5" ></text>
+</g>
+<g >
+<title>FmFormPage::FmFormPage (1 samples, 1.64%)</title><rect x="648.4" y="293" width="19.3" height="15.0" fill="rgb(205,11,1)" rx="2" ry="2" />
+<text  x="651.36" y="303.5" ></text>
+</g>
+<g >
+<title>decltype  (1 samples, 1.64%)</title><rect x="126.1" y="1061" width="19.3" height="15.0" fill="rgb(248,156,50)" rx="2" ry="2" />
+<text  x="129.07" y="1071.5" ></text>
+</g>
+<g >
+<title>SfxItemSet::Get (1 samples, 1.64%)</title><rect x="571.0" y="373" width="19.3" height="15.0" fill="rgb(224,111,17)" rx="2" ry="2" />
+<text  x="573.98" y="383.5" ></text>
+</g>
+<g >
+<title>sdr::contact::ViewObjectContact::getPrimitive2DSequence (1 samples, 1.64%)</title><rect x="957.9" y="549" width="19.3" height="15.0" fill="rgb(248,181,26)" rx="2" ry="2" />
+<text  x="960.87" y="559.5" ></text>
+</g>
+<g >
+<title>SdrTextObj::setupAutoFitText (2 samples, 3.28%)</title><rect x="803.1" y="421" width="38.7" height="15.0" fill="rgb(247,210,44)" rx="2" ry="2" />
+<text  x="806.11" y="431.5" >Sdr..</text>
+</g>
+<g >
+<title>VclDrawingArea::Resize (4 samples, 6.56%)</title><rect x="880.5" y="533" width="77.4" height="15.0" fill="rgb(218,95,53)" rx="2" ry="2" />
+<text  x="883.49" y="543.5" >VclDrawi..</text>
+</g>
+<g >
+<title>_IO_fgets (1 samples, 1.64%)</title><rect x="222.8" y="1061" width="19.3" height="15.0" fill="rgb(211,128,43)" rx="2" ry="2" />
+<text  x="225.79" y="1071.5" ></text>
+</g>
+<g >
+<title>sax_fastparser::FastSaxParserImpl::parseStream (2 samples, 3.28%)</title><rect x="590.3" y="453" width="38.7" height="15.0" fill="rgb(221,101,50)" rx="2" ry="2" />
+<text  x="593.33" y="463.5" >sax..</text>
+</g>
+<g >
+<title>__GI___writev (1 samples, 1.64%)</title><rect x="29.3" y="661" width="19.4" height="15.0" fill="rgb(221,46,39)" rx="2" ry="2" />
+<text  x="32.34" y="671.5" ></text>
+</g>
+<g >
+<title>__GI___clone3 (5 samples, 8.20%)</title><rect x="29.3" y="1061" width="96.8" height="15.0" fill="rgb(205,203,12)" rx="2" ry="2" />
+<text  x="32.34" y="1071.5" >__GI___clone3</text>
+</g>
+<g >
+<title>oox::ppt::PowerPointImport::filter (7 samples, 11.48%)</title><rect x="648.4" y="517" width="135.4" height="15.0" fill="rgb(240,85,23)" rx="2" ry="2" />
+<text  x="651.36" y="527.5" >oox::ppt::PowerPo..</text>
+</g>
+<g >
+<title>KitSocketPoll::kitPoll (1 samples, 1.64%)</title><rect x="1093.3" y="885" width="19.3" height="15.0" fill="rgb(235,168,22)" rx="2" ry="2" />
+<text  x="1096.28" y="895.5" ></text>
+</g>
+<g >
+<title>ImpGraphic::ensureAvailable (3 samples, 4.92%)</title><rect x="261.5" y="597" width="58.0" height="15.0" fill="rgb(227,152,36)" rx="2" ry="2" />
+<text  x="264.48" y="607.5" >ImpGra..</text>
+</g>
+<g >
+<title>SocketPoll::pollingThreadEntry (5 samples, 8.20%)</title><rect x="29.3" y="1013" width="96.8" height="15.0" fill="rgb(227,74,23)" rx="2" ry="2" />
+<text  x="32.34" y="1023.5" >SocketPoll:..</text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="29.3" y="629" width="19.4" height="15.0" fill="rgb(248,86,25)" rx="2" ry="2" />
+<text  x="32.34" y="639.5" ></text>
+</g>
+<g >
+<title>oox::core::FastParser::parseStream (1 samples, 1.64%)</title><rect x="1093.3" y="501" width="19.3" height="15.0" fill="rgb(252,197,32)" rx="2" ry="2" />
+<text  x="1096.28" y="511.5" ></text>
+</g>
+<g >
+<title>syscall (3 samples, 4.92%)</title><rect x="1132.0" y="853" width="58.0" height="15.0" fill="rgb(244,17,25)" rx="2" ry="2" />
+<text  x="1134.97" y="863.5" >syscall</text>
+</g>
+<g >
+<title>Document::drainQueue (31 samples, 50.82%)</title><rect x="261.5" y="789" width="599.6" height="15.0" fill="rgb(227,217,8)" rx="2" ry="2" />
+<text  x="264.48" y="799.5" >Document::drainQueue</text>
+</g>
+<g >
+<title>Outliner::ImpCalcBulletArea (1 samples, 1.64%)</title><rect x="803.1" y="309" width="19.4" height="15.0" fill="rgb(248,207,47)" rx="2" ry="2" />
+<text  x="806.11" y="319.5" ></text>
+</g>
+<g >
+<title>png_read_row (1 samples, 1.64%)</title><rect x="957.9" y="309" width="19.3" height="15.0" fill="rgb(227,108,13)" rx="2" ry="2" />
+<text  x="960.87" y="319.5" ></text>
+</g>
+<g >
+<title>framework::LoadEnv::impl_loadContent (1 samples, 1.64%)</title><rect x="184.1" y="853" width="19.3" height="15.0" fill="rgb(242,63,50)" rx="2" ry="2" />
+<text  x="187.10" y="863.5" ></text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="145.4" y="293" width="19.4" height="15.0" fill="rgb(214,73,54)" rx="2" ry="2" />
+<text  x="148.41" y="303.5" ></text>
+</g>
+<g >
+<title>Session::handleMessage (1 samples, 1.64%)</title><rect x="1093.3" y="837" width="19.3" height="15.0" fill="rgb(231,7,47)" rx="2" ry="2" />
+<text  x="1096.28" y="847.5" ></text>
+</g>
+<g >
+<title>drawinglayer::processor2d::CairoPixelProcessor2D::renderSalLayout (1 samples, 1.64%)</title><rect x="145.4" y="597" width="19.4" height="15.0" fill="rgb(210,100,36)" rx="2" ry="2" />
+<text  x="148.41" y="607.5" ></text>
+</g>
+<g >
+<title>VclContainer::setLayoutPosSize (4 samples, 6.56%)</title><rect x="880.5" y="597" width="77.4" height="15.0" fill="rgb(241,116,27)" rx="2" ry="2" />
+<text  x="883.49" y="607.5" >VclConta..</text>
+</g>
+<g >
+<title>cppu::OWeakObject::disposeWeakConnectionPoint (1 samples, 1.64%)</title><rect x="687.0" y="213" width="19.4" height="15.0" fill="rgb(245,229,38)" rx="2" ry="2" />
+<text  x="690.05" y="223.5" ></text>
+</g>
+<g >
+<title>ImpEditEngine::CreateLines (1 samples, 1.64%)</title><rect x="977.2" y="245" width="19.4" height="15.0" fill="rgb(232,117,3)" rx="2" ry="2" />
+<text  x="980.21" y="255.5" ></text>
+</g>
+<g >
+<title>SalLayoutGlyphsCache::GetLayoutGlyphs (1 samples, 1.64%)</title><rect x="184.1" y="389" width="19.3" height="15.0" fill="rgb(213,134,41)" rx="2" ry="2" />
+<text  x="187.10" y="399.5" ></text>
+</g>
+<g >
+<title>png_write_row (1 samples, 1.64%)</title><rect x="532.3" y="549" width="19.3" height="15.0" fill="rgb(223,5,8)" rx="2" ry="2" />
+<text  x="535.30" y="559.5" ></text>
+</g>
+<g >
+<title>hb_ot_map_t::substitute (1 samples, 1.64%)</title><rect x="184.1" y="293" width="19.3" height="15.0" fill="rgb(224,172,44)" rx="2" ry="2" />
+<text  x="187.10" y="303.5" ></text>
+</g>
+<g >
+<title>Document::drainQueue (3 samples, 4.92%)</title><rect x="977.2" y="885" width="58.0" height="15.0" fill="rgb(223,159,17)" rx="2" ry="2" />
+<text  x="980.21" y="895.5" >Docume..</text>
+</g>
+<g >
+<title>ImpEditEngine::SetUpdateLayout (1 samples, 1.64%)</title><rect x="861.1" y="661" width="19.4" height="15.0" fill="rgb(211,185,39)" rx="2" ry="2" />
+<text  x="864.15" y="671.5" ></text>
+</g>
+<g >
+<title>accessibility::AccessibleTextHelper_Impl::ProcessQueue (1 samples, 1.64%)</title><rect x="861.1" y="597" width="19.4" height="15.0" fill="rgb(237,171,16)" rx="2" ry="2" />
+<text  x="864.15" y="607.5" ></text>
+</g>
+<g >
+<title>linguistic::http::(anonymous namespace)::perform (11 samples, 18.03%)</title><rect x="319.5" y="565" width="212.8" height="15.0" fill="rgb(219,114,1)" rx="2" ry="2" />
+<text  x="322.51" y="575.5" >linguistic::http::(anonymous..</text>
+</g>
+<g >
+<title>oox::xls::ExcelFilter::importDocument (2 samples, 3.28%)</title><rect x="551.6" y="485" width="38.7" height="15.0" fill="rgb(219,130,41)" rx="2" ry="2" />
+<text  x="554.64" y="495.5" >oox..</text>
+</g>
+<g >
+<title>sax_fastparser::FastSaxParserImpl::parseStream (1 samples, 1.64%)</title><rect x="184.1" y="661" width="19.3" height="15.0" fill="rgb(211,127,46)" rx="2" ry="2" />
+<text  x="187.10" y="671.5" ></text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="996.6" y="69" width="19.3" height="15.0" fill="rgb(205,6,24)" rx="2" ry="2" />
+<text  x="999.56" y="79.5" ></text>
+</g>
+<g >
+<title>http::Session::syncRequest (3 samples, 4.92%)</title><rect x="1132.0" y="965" width="58.0" height="15.0" fill="rgb(224,201,53)" rx="2" ry="2" />
+<text  x="1134.97" y="975.5" >http::..</text>
+</g>
+<g >
+<title>VclScrolledWindow::doSetAllocation (4 samples, 6.56%)</title><rect x="880.5" y="677" width="77.4" height="15.0" fill="rgb(209,110,35)" rx="2" ry="2" />
+<text  x="883.49" y="687.5" >VclScrol..</text>
+</g>
+<g >
+<title>ChildSession::dialogEvent (11 samples, 18.03%)</title><rect x="319.5" y="725" width="212.8" height="15.0" fill="rgb(242,194,14)" rx="2" ry="2" />
+<text  x="322.51" y="735.5" >ChildSession::dialogEvent</text>
+</g>
+<g >
+<title>drawinglayer::processor2d::CairoPixelProcessor2D::processBasePrimitive2D (1 samples, 1.64%)</title><rect x="145.4" y="661" width="19.4" height="15.0" fill="rgb(229,199,39)" rx="2" ry="2" />
+<text  x="148.41" y="671.5" ></text>
+</g>
+<g >
+<title>ChildSession::loadDocument (3 samples, 4.92%)</title><rect x="977.2" y="821" width="58.0" height="15.0" fill="rgb(208,141,2)" rx="2" ry="2" />
+<text  x="980.21" y="831.5" >ChildS..</text>
+</g>
+<g >
+<title>drawinglayer::processor2d::CairoPixelProcessor2D::renderTextSimpleOrDecoratedPortionPrimitive2D (1 samples, 1.64%)</title><rect x="145.4" y="613" width="19.4" height="15.0" fill="rgb(220,148,44)" rx="2" ry="2" />
+<text  x="148.41" y="623.5" ></text>
+</g>
+<g >
+<title>Curl_poll (11 samples, 18.03%)</title><rect x="319.5" y="485" width="212.8" height="15.0" fill="rgb(236,77,42)" rx="2" ry="2" />
+<text  x="322.51" y="495.5" >Curl_poll</text>
+</g>
+<g >
+<title>SfxItemSet::PutImpl (1 samples, 1.64%)</title><rect x="1035.2" y="949" width="19.4" height="15.0" fill="rgb(250,23,7)" rx="2" ry="2" />
+<text  x="1038.25" y="959.5" ></text>
+</g>
+<g >
+<title>std::_Hashtable&lt;unsigned short, std::pair&lt;unsigned short const, SfxPoolItem const*&gt;, std::allocator&lt;std::pair&lt;unsigned short const, SfxPoolItem const*&gt; &gt;, std::__detail::_Select1st, std::equal_to&lt;unsigned short&gt;, std::hash&lt;unsigned short&gt;, std::__detail::_Mod_range_hashing, std::__detail::_Default_ranged_hash, std::__detail::_Prime_rehash_policy, std::__detail::_Hashtable_traits&lt;false, false, true&gt; &gt;::find (1 samples, 1.64%)</title><rect x="803.1" y="229" width="19.4" height="15.0" fill="rgb(231,226,34)" rx="2" ry="2" />
+<text  x="806.11" y="239.5" ></text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="300.2" y="485" width="19.3" height="15.0" fill="rgb(226,159,18)" rx="2" ry="2" />
+<text  x="303.16" y="495.5" ></text>
+</g>
+<g >
+<title>oox::ppt::PowerPointImport::filter (1 samples, 1.64%)</title><rect x="1093.3" y="597" width="19.3" height="15.0" fill="rgb(208,80,38)" rx="2" ry="2" />
+<text  x="1096.28" y="607.5" ></text>
+</g>
+<g >
+<title>ImpGraphic::getBitmap (3 samples, 4.92%)</title><rect x="261.5" y="613" width="58.0" height="15.0" fill="rgb(235,55,18)" rx="2" ry="2" />
+<text  x="264.48" y="623.5" >ImpGra..</text>
+</g>
+<g >
+<title>[unknown] (1 samples, 1.64%)</title><rect x="10.0" y="1061" width="19.3" height="15.0" fill="rgb(243,169,44)" rx="2" ry="2" />
+<text  x="13.00" y="1071.5" ></text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="242.1" y="1029" width="19.4" height="15.0" fill="rgb(213,6,6)" rx="2" ry="2" />
+<text  x="245.13" y="1039.5" ></text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="783.8" y="357" width="19.3" height="15.0" fill="rgb(232,27,15)" rx="2" ry="2" />
+<text  x="786.77" y="367.5" ></text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="880.5" y="389" width="19.3" height="15.0" fill="rgb(243,6,16)" rx="2" ry="2" />
+<text  x="883.49" y="399.5" ></text>
+</g>
+<g >
+<title>EditEngine::QuickFormatDoc (1 samples, 1.64%)</title><rect x="803.1" y="405" width="19.4" height="15.0" fill="rgb(205,46,37)" rx="2" ry="2" />
+<text  x="806.11" y="415.5" ></text>
+</g>
+<g >
+<title>drawinglayer::processor2d::CairoPixelProcessor2D::processBasePrimitive2D (1 samples, 1.64%)</title><rect x="145.4" y="725" width="19.4" height="15.0" fill="rgb(244,83,12)" rx="2" ry="2" />
+<text  x="148.41" y="735.5" ></text>
+</g>
+<g >
+<title>drawinglayer::processor2d::BaseProcessor2D::process (1 samples, 1.64%)</title><rect x="145.4" y="677" width="19.4" height="15.0" fill="rgb(219,30,45)" rx="2" ry="2" />
+<text  x="148.41" y="687.5" ></text>
+</g>
+<g >
+<title>SfxBaseModel::storeToURL (3 samples, 4.92%)</title><rect x="803.1" y="677" width="58.0" height="15.0" fill="rgb(247,110,49)" rx="2" ry="2" />
+<text  x="806.11" y="687.5" >SfxBas..</text>
+</g>
+<g >
+<title>vcl::pngWrite (1 samples, 1.64%)</title><rect x="532.3" y="565" width="19.3" height="15.0" fill="rgb(205,211,2)" rx="2" ry="2" />
+<text  x="535.30" y="575.5" ></text>
+</g>
+<g >
+<title>XMLTextImportHelper::SetStyleAndAttrs (1 samples, 1.64%)</title><rect x="629.0" y="421" width="19.4" height="15.0" fill="rgb(213,114,24)" rx="2" ry="2" />
+<text  x="632.02" y="431.5" ></text>
+</g>
+<g >
+<title>oox::core::XmlFilterBase::importFragment (1 samples, 1.64%)</title><rect x="1093.3" y="549" width="19.3" height="15.0" fill="rgb(241,210,13)" rx="2" ry="2" />
+<text  x="1096.28" y="559.5" ></text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="203.4" y="1013" width="19.4" height="15.0" fill="rgb(213,108,2)" rx="2" ry="2" />
+<text  x="206.44" y="1023.5" ></text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="725.7" y="197" width="19.4" height="15.0" fill="rgb(211,70,0)" rx="2" ry="2" />
+<text  x="728.74" y="207.5" ></text>
+</g>
+<g >
+<title>oox::PropertySet::setProperties (1 samples, 1.64%)</title><rect x="1035.2" y="1029" width="19.4" height="15.0" fill="rgb(235,151,16)" rx="2" ry="2" />
+<text  x="1038.25" y="1039.5" ></text>
+</g>
+<g >
+<title>std::_Function_handler&lt;void  (1 samples, 1.64%)</title><rect x="1093.3" y="1061" width="19.3" height="15.0" fill="rgb(205,81,46)" rx="2" ry="2" />
+<text  x="1096.28" y="1071.5" ></text>
+</g>
+<g >
+<title>oox::core::XmlFilterBase::importFragment (1 samples, 1.64%)</title><rect x="687.0" y="325" width="19.4" height="15.0" fill="rgb(211,74,31)" rx="2" ry="2" />
+<text  x="690.05" y="335.5" ></text>
+</g>
+<g >
+<title>drawinglayer::primitive2d::BufferedDecompositionPrimitive2D::get2DDecomposition (1 samples, 1.64%)</title><rect x="957.9" y="469" width="19.3" height="15.0" fill="rgb(232,96,19)" rx="2" ry="2" />
+<text  x="960.87" y="479.5" ></text>
+</g>
+<g >
+<title>SdXImpressDocument::Notify (2 samples, 3.28%)</title><rect x="803.1" y="613" width="38.7" height="15.0" fill="rgb(235,8,46)" rx="2" ry="2" />
+<text  x="806.11" y="623.5" >SdX..</text>
+</g>
+<g >
+<title>SdrTextObj::UpdateOutlinerFormatting (2 samples, 3.28%)</title><rect x="803.1" y="437" width="38.7" height="15.0" fill="rgb(224,14,50)" rx="2" ry="2" />
+<text  x="806.11" y="447.5" >Sdr..</text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="667.7" y="181" width="19.3" height="15.0" fill="rgb(246,201,19)" rx="2" ry="2" />
+<text  x="670.70" y="191.5" ></text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="609.7" y="133" width="19.3" height="15.0" fill="rgb(246,171,37)" rx="2" ry="2" />
+<text  x="612.67" y="143.5" ></text>
+</g>
+<g >
+<title>SdDrawDocument::AllocSdPage (1 samples, 1.64%)</title><rect x="648.4" y="325" width="19.3" height="15.0" fill="rgb(207,168,22)" rx="2" ry="2" />
+<text  x="651.36" y="335.5" ></text>
+</g>
+<g >
+<title>ImpEditEngine::SetUpdateLayout (1 samples, 1.64%)</title><rect x="977.2" y="309" width="19.4" height="15.0" fill="rgb(247,37,7)" rx="2" ry="2" />
+<text  x="980.21" y="319.5" ></text>
+</g>
+<g >
+<title>OutputDevice::ImplLayout (1 samples, 1.64%)</title><rect x="899.8" y="373" width="19.4" height="15.0" fill="rgb(208,92,22)" rx="2" ry="2" />
+<text  x="902.84" y="383.5" ></text>
+</g>
+<g >
+<title>lcl_sendDialogEvent (11 samples, 18.03%)</title><rect x="319.5" y="693" width="212.8" height="15.0" fill="rgb(246,70,3)" rx="2" ry="2" />
+<text  x="322.51" y="703.5" >lcl_sendDialogEvent</text>
+</g>
+<g >
+<title>SfxObjectShell::LoadOwnFormat (3 samples, 4.92%)</title><rect x="590.3" y="549" width="58.1" height="15.0" fill="rgb(207,16,16)" rx="2" ry="2" />
+<text  x="593.33" y="559.5" >SfxObj..</text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="1015.9" y="373" width="19.3" height="15.0" fill="rgb(206,193,37)" rx="2" ry="2" />
+<text  x="1018.90" y="383.5" ></text>
+</g>
+<g >
+<title>ScDocument::ApplySelectionStyle (2 samples, 3.28%)</title><rect x="590.3" y="213" width="38.7" height="15.0" fill="rgb(228,140,39)" rx="2" ry="2" />
+<text  x="593.33" y="223.5" >ScD..</text>
+</g>
+<g >
+<title>SfxItemSet::GetItemState_ForWhichID (1 samples, 1.64%)</title><rect x="1073.9" y="885" width="19.4" height="15.0" fill="rgb(249,192,25)" rx="2" ry="2" />
+<text  x="1076.93" y="895.5" ></text>
+</g>
+<g >
+<title>sd::(anonymous namespace)::SlideHasher::addPage (2 samples, 3.28%)</title><rect x="803.1" y="565" width="38.7" height="15.0" fill="rgb(221,1,17)" rx="2" ry="2" />
+<text  x="806.11" y="575.5" >sd:..</text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="764.4" y="149" width="19.4" height="15.0" fill="rgb(236,184,28)" rx="2" ry="2" />
+<text  x="767.43" y="159.5" ></text>
+</g>
+<g >
+<title>drawinglayer::processor2d::CairoPixelProcessor2D::processBasePrimitive2D (1 samples, 1.64%)</title><rect x="145.4" y="757" width="19.4" height="15.0" fill="rgb(225,96,42)" rx="2" ry="2" />
+<text  x="148.41" y="767.5" ></text>
+</g>
+<g >
+<title>oox::core::FastParser::parseStream (1 samples, 1.64%)</title><rect x="184.1" y="677" width="19.3" height="15.0" fill="rgb(254,213,8)" rx="2" ry="2" />
+<text  x="187.10" y="687.5" ></text>
+</g>
+<g >
+<title>SwUnoCursorHelper::SetPropertyValue (1 samples, 1.64%)</title><rect x="629.0" y="373" width="19.4" height="15.0" fill="rgb(221,205,34)" rx="2" ry="2" />
+<text  x="632.02" y="383.5" ></text>
+</g>
+<g >
+<title>SwDocShell::Load (1 samples, 1.64%)</title><rect x="629.0" y="533" width="19.4" height="15.0" fill="rgb(225,207,5)" rx="2" ry="2" />
+<text  x="632.02" y="543.5" ></text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="1054.6" y="1013" width="19.3" height="15.0" fill="rgb(208,101,22)" rx="2" ry="2" />
+<text  x="1057.59" y="1023.5" ></text>
+</g>
+<g >
+<title>accessibility::AccessibleParaManager::CreateChild (1 samples, 1.64%)</title><rect x="861.1" y="565" width="19.4" height="15.0" fill="rgb(217,95,26)" rx="2" ry="2" />
+<text  x="864.15" y="575.5" ></text>
+</g>
+<g >
+<title>oox::core::FastParser::parseStream (7 samples, 11.48%)</title><rect x="648.4" y="437" width="135.4" height="15.0" fill="rgb(250,61,16)" rx="2" ry="2" />
+<text  x="651.36" y="447.5" >oox::core::FastPa..</text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="629.0" y="229" width="19.4" height="15.0" fill="rgb(233,120,54)" rx="2" ry="2" />
+<text  x="632.02" y="239.5" ></text>
+</g>
+<g >
+<title>SvxTextEditSource::unlock (1 samples, 1.64%)</title><rect x="977.2" y="341" width="19.4" height="15.0" fill="rgb(249,140,20)" rx="2" ry="2" />
+<text  x="980.21" y="351.5" ></text>
+</g>
+<g >
+<title>http::Session::syncRequestImpl (1 samples, 1.64%)</title><rect x="29.3" y="805" width="19.4" height="15.0" fill="rgb(234,78,29)" rx="2" ry="2" />
+<text  x="32.34" y="815.5" ></text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="783.8" y="373" width="19.3" height="15.0" fill="rgb(212,211,52)" rx="2" ry="2" />
+<text  x="786.77" y="383.5" ></text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="706.4" y="165" width="19.3" height="15.0" fill="rgb(221,33,17)" rx="2" ry="2" />
+<text  x="709.39" y="175.5" ></text>
+</g>
+<g >
+<title>doc_saveAs (3 samples, 4.92%)</title><rect x="803.1" y="693" width="58.0" height="15.0" fill="rgb(248,17,23)" rx="2" ry="2" />
+<text  x="806.11" y="703.5" >doc_sa..</text>
+</g>
+<g >
+<title>__poll (11 samples, 18.03%)</title><rect x="319.5" y="469" width="212.8" height="15.0" fill="rgb(241,108,42)" rx="2" ry="2" />
+<text  x="322.51" y="479.5" >__poll</text>
+</g>
+<g >
+<title>ScPatternAttr::SetStyleSheet (1 samples, 1.64%)</title><rect x="590.3" y="149" width="19.4" height="15.0" fill="rgb(231,117,21)" rx="2" ry="2" />
+<text  x="593.33" y="159.5" ></text>
+</g>
+<g >
+<title>VclContainer::setLayoutPosSize (4 samples, 6.56%)</title><rect x="880.5" y="661" width="77.4" height="15.0" fill="rgb(221,154,7)" rx="2" ry="2" />
+<text  x="883.49" y="671.5" >VclConta..</text>
+</g>
+<g >
+<title>oox::ppt::PresentationFragmentHandler::importMasterSlides (5 samples, 8.20%)</title><rect x="667.7" y="357" width="96.7" height="15.0" fill="rgb(225,121,53)" rx="2" ry="2" />
+<text  x="670.70" y="367.5" >oox::ppt::P..</text>
+</g>
+<g >
+<title>operator new (1 samples, 1.64%)</title><rect x="203.4" y="1045" width="19.4" height="15.0" fill="rgb(254,222,11)" rx="2" ry="2" />
+<text  x="206.44" y="1055.5" ></text>
+</g>
+<g >
+<title>SfxBaseModel::load (12 samples, 19.67%)</title><rect x="551.6" y="581" width="232.2" height="15.0" fill="rgb(233,149,47)" rx="2" ry="2" />
+<text  x="554.64" y="591.5" >SfxBaseModel::load</text>
+</g>
+<g >
+<title>__libc_start_call_main (37 samples, 60.66%)</title><rect x="261.5" y="1029" width="715.7" height="15.0" fill="rgb(251,55,13)" rx="2" ry="2" />
+<text  x="264.48" y="1039.5" >__libc_start_call_main</text>
+</g>
+<g >
+<title>sock_read (1 samples, 1.64%)</title><rect x="106.7" y="565" width="19.4" height="15.0" fill="rgb(229,216,36)" rx="2" ry="2" />
+<text  x="109.72" y="575.5" ></text>
+</g>
+<g >
+<title>void ScTable::Apply&lt;ScTable::ApplySelectionStyle (2 samples, 3.28%)</title><rect x="590.3" y="181" width="38.7" height="15.0" fill="rgb(219,13,27)" rx="2" ry="2" />
+<text  x="593.33" y="191.5" >voi..</text>
+</g>
+<g >
+<title>oox::core::FastParser::parseStream (1 samples, 1.64%)</title><rect x="687.0" y="277" width="19.4" height="15.0" fill="rgb(206,216,28)" rx="2" ry="2" />
+<text  x="690.05" y="287.5" ></text>
+</g>
+<g >
+<title>ScAttrArray::ApplyStyleArea (1 samples, 1.64%)</title><rect x="590.3" y="165" width="19.4" height="15.0" fill="rgb(208,107,38)" rx="2" ry="2" />
+<text  x="593.33" y="175.5" ></text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="899.8" y="341" width="19.4" height="15.0" fill="rgb(245,41,11)" rx="2" ry="2" />
+<text  x="902.84" y="351.5" ></text>
+</g>
+<g >
+<title>rtl_createUuid (1 samples, 1.64%)</title><rect x="648.4" y="261" width="19.3" height="15.0" fill="rgb(247,114,10)" rx="2" ry="2" />
+<text  x="651.36" y="271.5" ></text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="126.1" y="1045" width="19.3" height="15.0" fill="rgb(231,122,26)" rx="2" ry="2" />
+<text  x="129.07" y="1055.5" ></text>
+</g>
+<g >
+<title>WopiStorage::downloadDocument (1 samples, 1.64%)</title><rect x="29.3" y="853" width="19.4" height="15.0" fill="rgb(235,174,54)" rx="2" ry="2" />
+<text  x="32.34" y="863.5" ></text>
+</g>
+<g >
+<title>ImpEditEngine::InsertText (1 samples, 1.64%)</title><rect x="996.6" y="181" width="19.3" height="15.0" fill="rgb(254,179,19)" rx="2" ry="2" />
+<text  x="999.56" y="191.5" ></text>
+</g>
+<g >
+<title>oox::drawingml::TextListStyle::TextListStyle (1 samples, 1.64%)</title><rect x="745.1" y="293" width="19.3" height="15.0" fill="rgb(253,83,9)" rx="2" ry="2" />
+<text  x="748.08" y="303.5" ></text>
+</g>
+<g >
+<title>drawinglayer::processor2d::BaseProcessor2D::process (1 samples, 1.64%)</title><rect x="145.4" y="821" width="19.4" height="15.0" fill="rgb(234,103,9)" rx="2" ry="2" />
+<text  x="148.41" y="831.5" ></text>
+</g>
+<g >
+<title>VclContainer::setLayoutPosSize (4 samples, 6.56%)</title><rect x="880.5" y="629" width="77.4" height="15.0" fill="rgb(233,205,42)" rx="2" ry="2" />
+<text  x="883.49" y="639.5" >VclConta..</text>
+</g>
+<g >
+<title>png_write_find_filter (1 samples, 1.64%)</title><rect x="841.8" y="485" width="19.3" height="15.0" fill="rgb(248,130,35)" rx="2" ry="2" />
+<text  x="844.80" y="495.5" ></text>
+</g>
+<g >
+<title>GraphicConverter::Export (1 samples, 1.64%)</title><rect x="532.3" y="613" width="19.3" height="15.0" fill="rgb(254,171,26)" rx="2" ry="2" />
+<text  x="535.30" y="623.5" ></text>
+</g>
+<g >
+<title>multi_wait (11 samples, 18.03%)</title><rect x="319.5" y="501" width="212.8" height="15.0" fill="rgb(253,36,10)" rx="2" ry="2" />
+<text  x="322.51" y="511.5" >multi_wait</text>
+</g>
+<g >
+<title>EditEngine::SetUpdateLayout (1 samples, 1.64%)</title><rect x="184.1" y="517" width="19.3" height="15.0" fill="rgb(214,90,29)" rx="2" ry="2" />
+<text  x="187.10" y="527.5" ></text>
+</g>
+<g >
+<title>__GI___clone3 (3 samples, 4.92%)</title><rect x="1132.0" y="1061" width="58.0" height="15.0" fill="rgb(208,167,50)" rx="2" ry="2" />
+<text  x="1134.97" y="1071.5" >__GI__..</text>
+</g>
+<g >
+<title>ImpEditEngine::FormatDoc (1 samples, 1.64%)</title><rect x="977.2" y="277" width="19.4" height="15.0" fill="rgb(212,20,15)" rx="2" ry="2" />
+<text  x="980.21" y="287.5" ></text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="957.9" y="229" width="19.3" height="15.0" fill="rgb(207,95,6)" rx="2" ry="2" />
+<text  x="960.87" y="239.5" ></text>
+</g>
+<g >
+<title>SdrPage::SdrPage (1 samples, 1.64%)</title><rect x="648.4" y="277" width="19.3" height="15.0" fill="rgb(213,58,47)" rx="2" ry="2" />
+<text  x="651.36" y="287.5" ></text>
+</g>
+<g >
+<title>Application::Execute (3 samples, 4.92%)</title><rect x="977.2" y="965" width="58.0" height="15.0" fill="rgb(232,45,31)" rx="2" ry="2" />
+<text  x="980.21" y="975.5" >Applic..</text>
+</g>
+<g >
+<title>StreamSocket::readIncomingData (1 samples, 1.64%)</title><rect x="106.7" y="725" width="19.4" height="15.0" fill="rgb(245,63,41)" rx="2" ry="2" />
+<text  x="109.72" y="735.5" ></text>
+</g>
+<g >
+<title>desktop::Desktop::Main (1 samples, 1.64%)</title><rect x="1093.3" y="965" width="19.3" height="15.0" fill="rgb(238,201,1)" rx="2" ry="2" />
+<text  x="1096.28" y="975.5" ></text>
+</g>
+<g >
+<title>sd::DrawDocShell::ConvertTo (1 samples, 1.64%)</title><rect x="841.8" y="581" width="19.3" height="15.0" fill="rgb(240,124,24)" rx="2" ry="2" />
+<text  x="844.80" y="591.5" ></text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="203.4" y="997" width="19.4" height="15.0" fill="rgb(252,147,47)" rx="2" ry="2" />
+<text  x="206.44" y="1007.5" ></text>
+</g>
+<g >
+<title>_IO_file_underflow@@GLIBC_2.2.5 (1 samples, 1.64%)</title><rect x="222.8" y="1013" width="19.3" height="15.0" fill="rgb(244,87,21)" rx="2" ry="2" />
+<text  x="225.79" y="1023.5" ></text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="10.0" y="1029" width="19.3" height="15.0" fill="rgb(248,186,54)" rx="2" ry="2" />
+<text  x="13.00" y="1039.5" ></text>
+</g>
+<g >
+<title>ImpEditEngine::FormatAndLayout (1 samples, 1.64%)</title><rect x="861.1" y="645" width="19.4" height="15.0" fill="rgb(248,186,39)" rx="2" ry="2" />
+<text  x="864.15" y="655.5" ></text>
+</g>
+<g >
+<title>SfxApplication::NotifyEvent (2 samples, 3.28%)</title><rect x="803.1" y="645" width="38.7" height="15.0" fill="rgb(212,203,17)" rx="2" ry="2" />
+<text  x="806.11" y="655.5" >Sfx..</text>
+</g>
+<g >
+<title>KitSocketPoll::kitPoll (31 samples, 50.82%)</title><rect x="261.5" y="805" width="599.6" height="15.0" fill="rgb(223,170,3)" rx="2" ry="2" />
+<text  x="264.48" y="815.5" >KitSocketPoll::kitPoll</text>
+</g>
+<g >
+<title>WhichRangesContainer::doesContainWhich (1 samples, 1.64%)</title><rect x="1035.2" y="933" width="19.4" height="15.0" fill="rgb(238,48,11)" rx="2" ry="2" />
+<text  x="1038.25" y="943.5" ></text>
+</g>
+<g >
+<title>drawinglayer::processor2d::CairoPixelProcessor2D::processBasePrimitive2D (1 samples, 1.64%)</title><rect x="145.4" y="805" width="19.4" height="15.0" fill="rgb(214,196,39)" rx="2" ry="2" />
+<text  x="148.41" y="815.5" ></text>
+</g>
+<g >
+<title>TransferableDataHelper::GetBitmap (1 samples, 1.64%)</title><rect x="783.8" y="469" width="19.3" height="15.0" fill="rgb(214,45,32)" rx="2" ry="2" />
+<text  x="786.77" y="479.5" ></text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="300.2" y="469" width="19.3" height="15.0" fill="rgb(241,33,5)" rx="2" ry="2" />
+<text  x="303.16" y="479.5" ></text>
+</g>
+<g >
+<title>Document::forwardToChild (1 samples, 1.64%)</title><rect x="184.1" y="1029" width="19.3" height="15.0" fill="rgb(253,89,3)" rx="2" ry="2" />
+<text  x="187.10" y="1039.5" ></text>
+</g>
+<g >
+<title>__libc_start_main@@GLIBC_2.34 (37 samples, 60.66%)</title><rect x="261.5" y="1045" width="715.7" height="15.0" fill="rgb(240,206,43)" rx="2" ry="2" />
+<text  x="264.48" y="1055.5" >__libc_start_main@@GLIBC_2.34</text>
+</g>
+<g >
+<title>ChildSession::loadDocument (1 samples, 1.64%)</title><rect x="184.1" y="981" width="19.3" height="15.0" fill="rgb(205,97,38)" rx="2" ry="2" />
+<text  x="187.10" y="991.5" ></text>
+</g>
+<g >
+<title>SvpSalInstance::ImplYield (37 samples, 60.66%)</title><rect x="261.5" y="821" width="715.7" height="15.0" fill="rgb(243,111,29)" rx="2" ry="2" />
+<text  x="264.48" y="831.5" >SvpSalInstance::ImplYield</text>
+</g>
+<g >
+<title>oox::ppt::PresentationFragmentHandler::importMasterSlide (5 samples, 8.20%)</title><rect x="667.7" y="341" width="96.7" height="15.0" fill="rgb(224,107,16)" rx="2" ry="2" />
+<text  x="670.70" y="351.5" >oox::ppt::P..</text>
+</g>
+<g >
+<title>desktop::COKitDocumentImpl::saveAs (3 samples, 4.92%)</title><rect x="803.1" y="709" width="58.0" height="15.0" fill="rgb(254,46,15)" rx="2" ry="2" />
+<text  x="806.11" y="719.5" >deskto..</text>
+</g>
+<g >
+<title>startMainLoop (37 samples, 60.66%)</title><rect x="261.5" y="949" width="715.7" height="15.0" fill="rgb(233,28,14)" rx="2" ry="2" />
+<text  x="264.48" y="959.5" >startMainLoop</text>
+</g>
+<g >
+<title>ScColumn::GetOptimalHeight (1 samples, 1.64%)</title><rect x="571.0" y="389" width="19.3" height="15.0" fill="rgb(226,24,18)" rx="2" ry="2" />
+<text  x="573.98" y="399.5" ></text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="957.9" y="245" width="19.3" height="15.0" fill="rgb(246,211,48)" rx="2" ry="2" />
+<text  x="960.87" y="255.5" ></text>
+</g>
+<g >
+<title>SfxDispatchController_Impl::dispatch (1 samples, 1.64%)</title><rect x="783.8" y="629" width="19.3" height="15.0" fill="rgb(246,185,39)" rx="2" ry="2" />
+<text  x="786.77" y="639.5" ></text>
+</g>
+<g >
+<title>ImpEditEngine::CalcLineWidth (1 samples, 1.64%)</title><rect x="861.1" y="469" width="19.4" height="15.0" fill="rgb(224,22,39)" rx="2" ry="2" />
+<text  x="864.15" y="479.5" ></text>
+</g>
+<g >
+<title>XMLParaContext::endFastElement (1 samples, 1.64%)</title><rect x="629.0" y="437" width="19.4" height="15.0" fill="rgb(206,113,4)" rx="2" ry="2" />
+<text  x="632.02" y="447.5" ></text>
+</g>
+<g >
+<title>[libcairo-lo.so.2] (1 samples, 1.64%)</title><rect x="145.4" y="485" width="19.4" height="15.0" fill="rgb(253,48,11)" rx="2" ry="2" />
+<text  x="148.41" y="495.5" ></text>
+</g>
+<g >
+<title>Document::load (3 samples, 4.92%)</title><rect x="977.2" y="789" width="58.0" height="15.0" fill="rgb(229,142,25)" rx="2" ry="2" />
+<text  x="980.21" y="799.5" >Docume..</text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="745.1" y="245" width="19.3" height="15.0" fill="rgb(221,84,49)" rx="2" ry="2" />
+<text  x="748.08" y="255.5" ></text>
+</g>
+<g >
+<title>oox::drawingml::CustomShapeProperties::pushToPropSet (1 samples, 1.64%)</title><rect x="1015.9" y="405" width="19.3" height="15.0" fill="rgb(219,35,11)" rx="2" ry="2" />
+<text  x="1018.90" y="415.5" ></text>
+</g>
+<g >
+<title>SocketPoll::poll (1 samples, 1.64%)</title><rect x="106.7" y="757" width="19.4" height="15.0" fill="rgb(254,113,11)" rx="2" ry="2" />
+<text  x="109.72" y="767.5" ></text>
+</g>
+<g >
+<title>SocketPoll::pollingThreadEntry (3 samples, 4.92%)</title><rect x="1132.0" y="1013" width="58.0" height="15.0" fill="rgb(238,143,22)" rx="2" ry="2" />
+<text  x="1134.97" y="1023.5" >Socket..</text>
+</g>
+<g >
+<title>SfxDispatcher::Execute (1 samples, 1.64%)</title><rect x="783.8" y="613" width="19.3" height="15.0" fill="rgb(209,206,10)" rx="2" ry="2" />
+<text  x="786.77" y="623.5" ></text>
+</g>
+<g >
+<title>ScCellShell::ExecuteEdit (1 samples, 1.64%)</title><rect x="783.8" y="581" width="19.3" height="15.0" fill="rgb(211,172,0)" rx="2" ry="2" />
+<text  x="786.77" y="591.5" ></text>
+</g>
+<g >
+<title>WhichRangesContainer::doesContainWhich (1 samples, 1.64%)</title><rect x="667.7" y="197" width="19.3" height="15.0" fill="rgb(238,138,45)" rx="2" ry="2" />
+<text  x="670.70" y="207.5" ></text>
+</g>
+<g >
+<title>sd::DrawDocShell::ConvertTo (1 samples, 1.64%)</title><rect x="145.4" y="917" width="19.4" height="15.0" fill="rgb(221,182,35)" rx="2" ry="2" />
+<text  x="148.41" y="927.5" ></text>
+</g>
+<g >
+<title>DocumentBroker::download (4 samples, 6.56%)</title><rect x="29.3" y="901" width="77.4" height="15.0" fill="rgb(242,89,21)" rx="2" ry="2" />
+<text  x="32.34" y="911.5" >Document..</text>
+</g>
+<g >
+<title>decltype  (1 samples, 1.64%)</title><rect x="1112.6" y="1045" width="19.4" height="15.0" fill="rgb(221,67,7)" rx="2" ry="2" />
+<text  x="1115.62" y="1055.5" ></text>
+</g>
+<g >
+<title>framework::LoadEnv::impl_loadContent (1 samples, 1.64%)</title><rect x="1093.3" y="677" width="19.3" height="15.0" fill="rgb(205,67,23)" rx="2" ry="2" />
+<text  x="1096.28" y="687.5" ></text>
+</g>
+<g >
+<title>desktop::COKitImpl::runLoop (3 samples, 4.92%)</title><rect x="977.2" y="1029" width="58.0" height="15.0" fill="rgb(245,223,26)" rx="2" ry="2" />
+<text  x="980.21" y="1039.5" >deskto..</text>
+</g>
+<g >
+<title>SdMasterPagesAccess::insertNewByIndex (1 samples, 1.64%)</title><rect x="667.7" y="325" width="19.3" height="15.0" fill="rgb(211,126,45)" rx="2" ry="2" />
+<text  x="670.70" y="335.5" ></text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="106.7" y="533" width="19.4" height="15.0" fill="rgb(236,37,10)" rx="2" ry="2" />
+<text  x="109.72" y="543.5" ></text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="938.5" y="437" width="19.4" height="15.0" fill="rgb(221,32,51)" rx="2" ry="2" />
+<text  x="941.52" y="447.5" ></text>
+</g>
+<g >
+<title>http::Session::syncRequestImpl (3 samples, 4.92%)</title><rect x="1132.0" y="949" width="58.0" height="15.0" fill="rgb(237,118,24)" rx="2" ry="2" />
+<text  x="1134.97" y="959.5" >http::..</text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="571.0" y="357" width="19.3" height="15.0" fill="rgb(219,29,52)" rx="2" ry="2" />
+<text  x="573.98" y="367.5" ></text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="184.1" y="229" width="19.3" height="15.0" fill="rgb(241,52,39)" rx="2" ry="2" />
+<text  x="187.10" y="239.5" ></text>
+</g>
+<g >
+<title>DocumentBroker::doDownloadDocument (1 samples, 1.64%)</title><rect x="29.3" y="885" width="19.4" height="15.0" fill="rgb(217,114,31)" rx="2" ry="2" />
+<text  x="32.34" y="895.5" ></text>
+</g>
+<g >
+<title>oox::xls::ExcelFilter::filter (2 samples, 3.28%)</title><rect x="551.6" y="517" width="38.7" height="15.0" fill="rgb(244,128,43)" rx="2" ry="2" />
+<text  x="554.64" y="527.5" >oox..</text>
+</g>
+<g >
+<title>sdr::properties::TextProperties::ItemSetChanged (1 samples, 1.64%)</title><rect x="996.6" y="293" width="19.3" height="15.0" fill="rgb(222,200,1)" rx="2" ry="2" />
+<text  x="999.56" y="303.5" ></text>
+</g>
+<g >
+<title>drawinglayer::processor2d::BaseProcessor2D::process (1 samples, 1.64%)</title><rect x="145.4" y="773" width="19.4" height="15.0" fill="rgb(215,127,6)" rx="2" ry="2" />
+<text  x="148.41" y="783.5" ></text>
+</g>
+<g >
+<title>sdr::contact::ViewObjectContact::getPrimitive2DSequenceHierarchy (1 samples, 1.64%)</title><rect x="957.9" y="565" width="19.3" height="15.0" fill="rgb(219,131,33)" rx="2" ry="2" />
+<text  x="960.87" y="575.5" ></text>
+</g>
+<g >
+<title>cppu::OWeakObject::release (1 samples, 1.64%)</title><rect x="687.0" y="229" width="19.4" height="15.0" fill="rgb(254,121,34)" rx="2" ry="2" />
+<text  x="690.05" y="239.5" ></text>
+</g>
+<g >
+<title>framework::LoadEnv::start (1 samples, 1.64%)</title><rect x="1093.3" y="693" width="19.3" height="15.0" fill="rgb(208,26,49)" rx="2" ry="2" />
+<text  x="1096.28" y="703.5" ></text>
+</g>
+<g >
+<title>http::Session::syncDownload (1 samples, 1.64%)</title><rect x="106.7" y="805" width="19.4" height="15.0" fill="rgb(206,200,54)" rx="2" ry="2" />
+<text  x="109.72" y="815.5" ></text>
+</g>
+<g >
+<title>__close (1 samples, 1.64%)</title><rect x="648.4" y="213" width="19.3" height="15.0" fill="rgb(253,107,9)" rx="2" ry="2" />
+<text  x="651.36" y="223.5" ></text>
+</g>
+<g >
+<title>SdrTextObj::NbcAdjustTextFrameWidthAndHeight (1 samples, 1.64%)</title><rect x="996.6" y="261" width="19.3" height="15.0" fill="rgb(229,0,45)" rx="2" ry="2" />
+<text  x="999.56" y="271.5" ></text>
+</g>
+<g >
+<title>osl_waitCondition (1 samples, 1.64%)</title><rect x="706.4" y="229" width="19.3" height="15.0" fill="rgb(244,220,25)" rx="2" ry="2" />
+<text  x="709.39" y="239.5" ></text>
+</g>
+<g >
+<title>pthread_cond_wait@@GLIBC_2.3.2 (1 samples, 1.64%)</title><rect x="551.6" y="277" width="19.4" height="15.0" fill="rgb(241,165,0)" rx="2" ry="2" />
+<text  x="554.64" y="287.5" ></text>
+</g>
+<g >
+<title>SdrTextObj::setupAutoFitText (1 samples, 1.64%)</title><rect x="822.5" y="405" width="19.3" height="15.0" fill="rgb(232,189,5)" rx="2" ry="2" />
+<text  x="825.46" y="415.5" ></text>
+</g>
+<g >
+<title>oox::ppt::PowerPointImport::importDocument (7 samples, 11.48%)</title><rect x="648.4" y="485" width="135.4" height="15.0" fill="rgb(247,12,8)" rx="2" ry="2" />
+<text  x="651.36" y="495.5" >oox::ppt::PowerPo..</text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="919.2" y="325" width="19.3" height="15.0" fill="rgb(217,49,29)" rx="2" ry="2" />
+<text  x="922.18" y="335.5" ></text>
+</g>
+<g >
+<title>SwXStyleFamilies::loadStylesFromURL (1 samples, 1.64%)</title><rect x="203.4" y="1061" width="19.4" height="15.0" fill="rgb(239,24,6)" rx="2" ry="2" />
+<text  x="206.44" y="1071.5" ></text>
+</g>
+<g >
+<title>SocketPoll::poll (3 samples, 4.92%)</title><rect x="48.7" y="805" width="58.0" height="15.0" fill="rgb(206,203,17)" rx="2" ry="2" />
+<text  x="51.69" y="815.5" >Socket..</text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="590.3" y="69" width="19.4" height="15.0" fill="rgb(229,96,53)" rx="2" ry="2" />
+<text  x="593.33" y="79.5" ></text>
+</g>
+<g >
+<title>SdrPageWindow::RedrawAll (1 samples, 1.64%)</title><rect x="145.4" y="853" width="19.4" height="15.0" fill="rgb(245,199,3)" rx="2" ry="2" />
+<text  x="148.41" y="863.5" ></text>
+</g>
+<g >
+<title>GenericSalLayout::LayoutText (1 samples, 1.64%)</title><rect x="899.8" y="357" width="19.4" height="15.0" fill="rgb(242,91,17)" rx="2" ry="2" />
+<text  x="902.84" y="367.5" ></text>
+</g>
+<g >
+<title>oox::core::XmlFilterBase::importFragment (3 samples, 4.92%)</title><rect x="977.2" y="565" width="58.0" height="15.0" fill="rgb(216,224,19)" rx="2" ry="2" />
+<text  x="980.21" y="575.5" >oox::c..</text>
+</g>
+<g >
+<title>SdPage::CreateDefaultPresObj (1 samples, 1.64%)</title><rect x="667.7" y="261" width="19.3" height="15.0" fill="rgb(237,20,27)" rx="2" ry="2" />
+<text  x="670.70" y="271.5" ></text>
+</g>
+<g >
+<title>drawinglayer::processor2d::BaseProcessor2D::process (1 samples, 1.64%)</title><rect x="957.9" y="485" width="19.3" height="15.0" fill="rgb(225,56,7)" rx="2" ry="2" />
+<text  x="960.87" y="495.5" ></text>
+</g>
+<g >
+<title>doc_saveAs (1 samples, 1.64%)</title><rect x="145.4" y="1029" width="19.4" height="15.0" fill="rgb(248,202,3)" rx="2" ry="2" />
+<text  x="148.41" y="1039.5" ></text>
+</g>
+<g >
+<title>SfxBaseModel::impl_store (3 samples, 4.92%)</title><rect x="803.1" y="661" width="58.0" height="15.0" fill="rgb(209,33,25)" rx="2" ry="2" />
+<text  x="806.11" y="671.5" >SfxBas..</text>
+</g>
+<g >
+<title>std::_Function_handler&lt;rtl::OString  (11 samples, 18.03%)</title><rect x="319.5" y="613" width="212.8" height="15.0" fill="rgb(222,158,37)" rx="2" ry="2" />
+<text  x="322.51" y="623.5" >std::_Function_handler&lt;rtl::..</text>
+</g>
+<g >
+<title>ChildSession::loadDocument (1 samples, 1.64%)</title><rect x="1093.3" y="805" width="19.3" height="15.0" fill="rgb(219,15,2)" rx="2" ry="2" />
+<text  x="1096.28" y="815.5" ></text>
+</g>
+<g >
+<title>sax_fastparser::FastSaxParserImpl::parseStream (2 samples, 3.28%)</title><rect x="706.4" y="245" width="38.7" height="15.0" fill="rgb(206,221,48)" rx="2" ry="2" />
+<text  x="709.39" y="255.5" >sax..</text>
+</g>
+<g >
+<title>oox::core::XmlFilterBase::importFragment (7 samples, 11.48%)</title><rect x="648.4" y="469" width="135.4" height="15.0" fill="rgb(231,147,42)" rx="2" ry="2" />
+<text  x="651.36" y="479.5" >oox::core::XmlFil..</text>
+</g>
+<g >
+<title>ppoll (3 samples, 4.92%)</title><rect x="48.7" y="773" width="58.0" height="15.0" fill="rgb(254,117,52)" rx="2" ry="2" />
+<text  x="51.69" y="783.5" >ppoll</text>
+</g>
+<g >
+<title>oox::core::FragmentHandler2::createFastChildContext (1 samples, 1.64%)</title><rect x="764.4" y="261" width="19.4" height="15.0" fill="rgb(214,71,49)" rx="2" ry="2" />
+<text  x="767.43" y="271.5" ></text>
+</g>
+<g >
+<title>desktop::COKitDocumentImpl::getCommandValues (3 samples, 4.92%)</title><rect x="261.5" y="709" width="58.0" height="15.0" fill="rgb(210,54,28)" rx="2" ry="2" />
+<text  x="264.48" y="719.5" >deskto..</text>
+</g>
+<g >
+<title>pthread_cond_wait@@GLIBC_2.3.2 (1 samples, 1.64%)</title><rect x="706.4" y="197" width="19.3" height="15.0" fill="rgb(211,21,29)" rx="2" ry="2" />
+<text  x="709.39" y="207.5" ></text>
+</g>
+<g >
+<title>[libz.so.1.2.13] (2 samples, 3.28%)</title><rect x="261.5" y="469" width="38.7" height="15.0" fill="rgb(244,53,25)" rx="2" ry="2" />
+<text  x="264.48" y="479.5" >[li..</text>
+</g>
+<g >
+<title>SfxBaseModel::load (1 samples, 1.64%)</title><rect x="184.1" y="837" width="19.3" height="15.0" fill="rgb(244,169,28)" rx="2" ry="2" />
+<text  x="187.10" y="847.5" ></text>
+</g>
+<g >
+<title>oox::drawingml::Shape::createAndInsert (1 samples, 1.64%)</title><rect x="1093.3" y="405" width="19.3" height="15.0" fill="rgb(242,187,16)" rx="2" ry="2" />
+<text  x="1096.28" y="415.5" ></text>
+</g>
+<g >
+<title>lokit_main (37 samples, 60.66%)</title><rect x="261.5" y="965" width="715.7" height="15.0" fill="rgb(218,117,0)" rx="2" ry="2" />
+<text  x="264.48" y="975.5" >lokit_main</text>
+</g>
+<g >
+<title>SocketPoll::poll (3 samples, 4.92%)</title><rect x="1132.0" y="933" width="58.0" height="15.0" fill="rgb(223,160,29)" rx="2" ry="2" />
+<text  x="1134.97" y="943.5" >Socket..</text>
+</g>
+<g >
+<title>oox::ppt::SlidePersist::SlidePersist (1 samples, 1.64%)</title><rect x="745.1" y="309" width="19.3" height="15.0" fill="rgb(252,30,3)" rx="2" ry="2" />
+<text  x="748.08" y="319.5" ></text>
+</g>
+<g >
+<title>ImpEditEngine::FormatParagraphs (3 samples, 4.92%)</title><rect x="899.8" y="469" width="58.1" height="15.0" fill="rgb(236,223,14)" rx="2" ry="2" />
+<text  x="902.84" y="479.5" >ImpEdi..</text>
+</g>
+<g >
+<title>drawinglayer::primitive2d::create2DDecompositionOfGraphic (1 samples, 1.64%)</title><rect x="957.9" y="437" width="19.3" height="15.0" fill="rgb(205,208,40)" rx="2" ry="2" />
+<text  x="960.87" y="447.5" ></text>
+</g>
+<g >
+<title>ScMyTables::DeleteTable (2 samples, 3.28%)</title><rect x="590.3" y="405" width="38.7" height="15.0" fill="rgb(237,154,32)" rx="2" ry="2" />
+<text  x="593.33" y="415.5" >ScM..</text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="957.9" y="213" width="19.3" height="15.0" fill="rgb(208,96,53)" rx="2" ry="2" />
+<text  x="960.87" y="223.5" ></text>
+</g>
+<g >
+<title>oox::drawingml::CustomShapeProperties::pushToPropSet (1 samples, 1.64%)</title><rect x="1093.3" y="389" width="19.3" height="15.0" fill="rgb(219,202,0)" rx="2" ry="2" />
+<text  x="1096.28" y="399.5" ></text>
+</g>
+<g >
+<title>Scheduler::CallbackTaskScheduling (5 samples, 8.20%)</title><rect x="880.5" y="789" width="96.7" height="15.0" fill="rgb(247,60,52)" rx="2" ry="2" />
+<text  x="883.49" y="799.5" >Scheduler::..</text>
+</g>
+<g >
+<title>drawinglayer::Primitive2dJsonProcessor::withGraphicBytes (1 samples, 1.64%)</title><rect x="532.3" y="629" width="19.3" height="15.0" fill="rgb(227,40,52)" rx="2" ry="2" />
+<text  x="535.30" y="639.5" ></text>
+</g>
+<g >
+<title>SvxFont::QuickGetTextSize (1 samples, 1.64%)</title><rect x="184.1" y="421" width="19.3" height="15.0" fill="rgb(236,222,40)" rx="2" ry="2" />
+<text  x="187.10" y="431.5" ></text>
+</g>
+<g >
+<title>__futex_abstimed_wait_common (1 samples, 1.64%)</title><rect x="551.6" y="261" width="19.4" height="15.0" fill="rgb(254,152,4)" rx="2" ry="2" />
+<text  x="554.64" y="271.5" ></text>
+</g>
+<g >
+<title>DocumentBroker::sendHttpSyncRequest (3 samples, 4.92%)</title><rect x="48.7" y="869" width="58.0" height="15.0" fill="rgb(219,215,49)" rx="2" ry="2" />
+<text  x="51.69" y="879.5" >Docume..</text>
+</g>
+<g >
+<title>SfxObjectShell::ImportFrom (3 samples, 4.92%)</title><rect x="977.2" y="629" width="58.0" height="15.0" fill="rgb(238,80,4)" rx="2" ry="2" />
+<text  x="980.21" y="639.5" >SfxObj..</text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="1054.6" y="981" width="19.3" height="15.0" fill="rgb(230,213,5)" rx="2" ry="2" />
+<text  x="1057.59" y="991.5" ></text>
+</g>
+<g >
+<title>TransferableDataHelper::GetBitmap (1 samples, 1.64%)</title><rect x="783.8" y="485" width="19.3" height="15.0" fill="rgb(211,94,46)" rx="2" ry="2" />
+<text  x="786.77" y="495.5" ></text>
+</g>
+<g >
+<title>oox::ppt::PresentationFragmentHandler::finalizeImport (3 samples, 4.92%)</title><rect x="977.2" y="485" width="58.0" height="15.0" fill="rgb(217,181,53)" rx="2" ry="2" />
+<text  x="980.21" y="495.5" >oox::p..</text>
+</g>
+<g >
+<title>SfxItemSet::GetItemState_ForWhichID (1 samples, 1.64%)</title><rect x="590.3" y="117" width="19.4" height="15.0" fill="rgb(219,140,9)" rx="2" ry="2" />
+<text  x="593.33" y="127.5" ></text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="764.4" y="181" width="19.4" height="15.0" fill="rgb(247,204,34)" rx="2" ry="2" />
+<text  x="767.43" y="191.5" ></text>
+</g>
+<g >
+<title>EditEngine::GetAttribs (1 samples, 1.64%)</title><rect x="803.1" y="277" width="19.4" height="15.0" fill="rgb(228,70,48)" rx="2" ry="2" />
+<text  x="806.11" y="287.5" ></text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="590.3" y="101" width="19.4" height="15.0" fill="rgb(246,66,19)" rx="2" ry="2" />
+<text  x="593.33" y="111.5" ></text>
+</g>
+<g >
+<title>tls_read_record (1 samples, 1.64%)</title><rect x="106.7" y="645" width="19.4" height="15.0" fill="rgb(240,87,25)" rx="2" ry="2" />
+<text  x="109.72" y="655.5" ></text>
+</g>
+<g >
+<title>std::basic_filebuf&lt;char, std::char_traits&lt;char&gt; &gt;::xsputn (1 samples, 1.64%)</title><rect x="29.3" y="693" width="19.4" height="15.0" fill="rgb(247,119,28)" rx="2" ry="2" />
+<text  x="32.34" y="703.5" ></text>
+</g>
+<g >
+<title>linguistic::translate::(anonymous namespace)::DeeplProvider::translate (11 samples, 18.03%)</title><rect x="319.5" y="597" width="212.8" height="15.0" fill="rgb(228,202,28)" rx="2" ry="2" />
+<text  x="322.51" y="607.5" >linguistic::translate::(anon..</text>
+</g>
+<g >
+<title>ScXMLImport::SetStyleToRanges (2 samples, 3.28%)</title><rect x="590.3" y="357" width="38.7" height="15.0" fill="rgb(252,13,12)" rx="2" ry="2" />
+<text  x="593.33" y="367.5" >ScX..</text>
+</g>
+<g >
+<title>framework::LoadEnv::startLoading (1 samples, 1.64%)</title><rect x="1093.3" y="709" width="19.3" height="15.0" fill="rgb(212,1,44)" rx="2" ry="2" />
+<text  x="1096.28" y="719.5" ></text>
+</g>
+<g >
+<title>framework::Desktop::loadComponentFromURL (3 samples, 4.92%)</title><rect x="977.2" y="757" width="58.0" height="15.0" fill="rgb(238,26,15)" rx="2" ry="2" />
+<text  x="980.21" y="767.5" >framew..</text>
+</g>
+<g >
+<title>ImpEditEngine::FormatAndLayout (1 samples, 1.64%)</title><rect x="184.1" y="485" width="19.3" height="15.0" fill="rgb(236,54,37)" rx="2" ry="2" />
+<text  x="187.10" y="495.5" ></text>
+</g>
+<g >
+<title>http::Session::syncRequestImpl (1 samples, 1.64%)</title><rect x="106.7" y="773" width="19.4" height="15.0" fill="rgb(221,6,36)" rx="2" ry="2" />
+<text  x="109.72" y="783.5" ></text>
+</g>
+<g >
+<title>std::_Function_handler&lt;void  (1 samples, 1.64%)</title><rect x="106.7" y="933" width="19.4" height="15.0" fill="rgb(239,77,5)" rx="2" ry="2" />
+<text  x="109.72" y="943.5" ></text>
+</g>
+<g >
+<title>RequestVettingStation::createClientSession (4 samples, 6.56%)</title><rect x="29.3" y="933" width="77.4" height="15.0" fill="rgb(242,107,42)" rx="2" ry="2" />
+<text  x="32.34" y="943.5" >RequestV..</text>
+</g>
+<g >
+<title>SvxUnoTextRangeBase::_getPropertyValue (1 samples, 1.64%)</title><rect x="1073.9" y="965" width="19.4" height="15.0" fill="rgb(209,29,34)" rx="2" ry="2" />
+<text  x="1076.93" y="975.5" ></text>
+</g>
+<g >
+<title>SvpSalInstance::CheckTimeout (5 samples, 8.20%)</title><rect x="880.5" y="805" width="96.7" height="15.0" fill="rgb(206,27,35)" rx="2" ry="2" />
+<text  x="883.49" y="815.5" >SvpSalInsta..</text>
+</g>
+<g >
+<title>oox::drawingml::TextCharacterProperties::TextCharacterProperties (1 samples, 1.64%)</title><rect x="745.1" y="261" width="19.3" height="15.0" fill="rgb(223,185,21)" rx="2" ry="2" />
+<text  x="748.08" y="271.5" ></text>
+</g>
+<g >
+<title>ImpEditEngine::MoveToNextLine (1 samples, 1.64%)</title><rect x="880.5" y="421" width="19.3" height="15.0" fill="rgb(235,214,23)" rx="2" ry="2" />
+<text  x="883.49" y="431.5" ></text>
+</g>
+<g >
+<title>vcl::bitmap::PremultiplyScanline (1 samples, 1.64%)</title><rect x="300.2" y="517" width="19.3" height="15.0" fill="rgb(214,6,4)" rx="2" ry="2" />
+<text  x="303.16" y="527.5" ></text>
+</g>
+<g >
+<title>sdr::contact::ObjectContactOfPageView::DoProcessDisplay (1 samples, 1.64%)</title><rect x="957.9" y="629" width="19.3" height="15.0" fill="rgb(228,19,2)" rx="2" ry="2" />
+<text  x="960.87" y="639.5" ></text>
+</g>
+<g >
+<title>ImpEditEngine::FormatDoc (1 samples, 1.64%)</title><rect x="184.1" y="469" width="19.3" height="15.0" fill="rgb(223,66,3)" rx="2" ry="2" />
+<text  x="187.10" y="479.5" ></text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="687.0" y="165" width="19.4" height="15.0" fill="rgb(215,229,14)" rx="2" ry="2" />
+<text  x="690.05" y="175.5" ></text>
+</g>
+<g >
+<title>framework::LoadEnv::loadComponentFromURL (12 samples, 19.67%)</title><rect x="551.6" y="645" width="232.2" height="15.0" fill="rgb(235,229,13)" rx="2" ry="2" />
+<text  x="554.64" y="655.5" >framework::LoadEnv::loadCompon..</text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="996.6" y="37" width="19.3" height="15.0" fill="rgb(254,49,52)" rx="2" ry="2" />
+<text  x="999.56" y="47.5" ></text>
+</g>
+<g >
+<title>forkCOKit (37 samples, 60.66%)</title><rect x="261.5" y="997" width="715.7" height="15.0" fill="rgb(232,32,9)" rx="2" ry="2" />
+<text  x="264.48" y="1007.5" >forkCOKit</text>
+</g>
+<g >
+<title>sdr::contact::ViewObjectContactOfSdrPage::getPrimitive2DSequenceHierarchy (1 samples, 1.64%)</title><rect x="957.9" y="613" width="19.3" height="15.0" fill="rgb(250,105,6)" rx="2" ry="2" />
+<text  x="960.87" y="623.5" ></text>
+</g>
+<g >
+<title>std::_Function_handler&lt;void  (5 samples, 8.20%)</title><rect x="29.3" y="949" width="96.8" height="15.0" fill="rgb(226,208,25)" rx="2" ry="2" />
+<text  x="32.34" y="959.5" >std::_Funct..</text>
+</g>
+<g >
+<title>ScXMLImport::SetStyleToRanges (2 samples, 3.28%)</title><rect x="590.3" y="341" width="38.7" height="15.0" fill="rgb(250,59,42)" rx="2" ry="2" />
+<text  x="593.33" y="351.5" >ScX..</text>
+</g>
+<g >
+<title>DocumentBroker::handlePreviewIndex (1 samples, 1.64%)</title><rect x="106.7" y="917" width="19.4" height="15.0" fill="rgb(208,97,15)" rx="2" ry="2" />
+<text  x="109.72" y="927.5" ></text>
+</g>
+<g >
+<title>oox::core::FastParser::parseStream (2 samples, 3.28%)</title><rect x="706.4" y="277" width="38.7" height="15.0" fill="rgb(251,59,24)" rx="2" ry="2" />
+<text  x="709.39" y="287.5" >oox..</text>
+</g>
+<g >
+<title>SfxItemSet::Get (1 samples, 1.64%)</title><rect x="861.1" y="437" width="19.4" height="15.0" fill="rgb(226,83,25)" rx="2" ry="2" />
+<text  x="864.15" y="447.5" ></text>
+</g>
+<g >
+<title>ScDocShell::Load (2 samples, 3.28%)</title><rect x="590.3" y="533" width="38.7" height="15.0" fill="rgb(245,62,22)" rx="2" ry="2" />
+<text  x="593.33" y="543.5" >ScD..</text>
+</g>
+<g >
+<title>SfxObjectShell::APISaveAs_Impl (1 samples, 1.64%)</title><rect x="841.8" y="645" width="19.3" height="15.0" fill="rgb(234,4,45)" rx="2" ry="2" />
+<text  x="844.80" y="655.5" ></text>
+</g>
+<g >
+<title>ImpEditEngine::CreateLines (1 samples, 1.64%)</title><rect x="822.5" y="325" width="19.3" height="15.0" fill="rgb(246,226,30)" rx="2" ry="2" />
+<text  x="825.46" y="335.5" ></text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="899.8" y="325" width="19.4" height="15.0" fill="rgb(225,143,49)" rx="2" ry="2" />
+<text  x="902.84" y="335.5" ></text>
+</g>
+<g >
+<title>comphelper::dispatchCommand (1 samples, 1.64%)</title><rect x="783.8" y="693" width="19.3" height="15.0" fill="rgb(247,10,3)" rx="2" ry="2" />
+<text  x="786.77" y="703.5" ></text>
+</g>
+<g >
+<title>oox::PropertySet::implGetPropertyValue (1 samples, 1.64%)</title><rect x="1073.9" y="997" width="19.4" height="15.0" fill="rgb(206,194,48)" rx="2" ry="2" />
+<text  x="1076.93" y="1007.5" ></text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="629.0" y="261" width="19.4" height="15.0" fill="rgb(252,136,35)" rx="2" ry="2" />
+<text  x="632.02" y="271.5" ></text>
+</g>
+<g >
+<title>SdStyleSheet::setPropertyValue_Impl (1 samples, 1.64%)</title><rect x="1035.2" y="981" width="19.4" height="15.0" fill="rgb(212,28,12)" rx="2" ry="2" />
+<text  x="1038.25" y="991.5" ></text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="609.7" y="149" width="19.3" height="15.0" fill="rgb(217,181,20)" rx="2" ry="2" />
+<text  x="612.67" y="159.5" ></text>
+</g>
+<g >
+<title>ImpEditEngine::GetAttribs (1 samples, 1.64%)</title><rect x="822.5" y="245" width="19.3" height="15.0" fill="rgb(248,5,49)" rx="2" ry="2" />
+<text  x="825.46" y="255.5" ></text>
+</g>
+<g >
+<title>std::_Hashtable&lt;unsigned short, std::pair&lt;unsigned short const, SfxPoolItem const*&gt;, std::allocator&lt;std::pair&lt;unsigned short const, SfxPoolItem const*&gt; &gt;, std::__detail::_Select1st, std::equal_to&lt;unsigned short&gt;, std::hash&lt;unsigned short&gt;, std::__detail::_Mod_range_hashing, std::__detail::_Default_ranged_hash, std::__detail::_Prime_rehash_policy, std::__detail::_Hashtable_traits&lt;false, false, true&gt; &gt;::find (1 samples, 1.64%)</title><rect x="1073.9" y="869" width="19.4" height="15.0" fill="rgb(237,225,8)" rx="2" ry="2" />
+<text  x="1076.93" y="879.5" ></text>
+</g>
+<g >
+<title>__restore_rt (11 samples, 18.03%)</title><rect x="319.5" y="453" width="212.8" height="15.0" fill="rgb(210,19,27)" rx="2" ry="2" />
+<text  x="322.51" y="463.5" >__restore_rt</text>
+</g>
+<g >
+<title>Outliner::SetText (1 samples, 1.64%)</title><rect x="861.1" y="693" width="19.4" height="15.0" fill="rgb(223,132,50)" rx="2" ry="2" />
+<text  x="864.15" y="703.5" ></text>
+</g>
+<g >
+<title>DocumentBroker::DocumentBrokerPoll::pollingThread (5 samples, 8.20%)</title><rect x="29.3" y="997" width="96.8" height="15.0" fill="rgb(242,150,28)" rx="2" ry="2" />
+<text  x="32.34" y="1007.5" >DocumentBro..</text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="1093.3" y="325" width="19.3" height="15.0" fill="rgb(217,175,47)" rx="2" ry="2" />
+<text  x="1096.28" y="335.5" ></text>
+</g>
+<g >
+<title>handleUserProfileSignal (3 samples, 4.92%)</title><rect x="1132.0" y="869" width="58.0" height="15.0" fill="rgb(221,161,33)" rx="2" ry="2" />
+<text  x="1134.97" y="879.5" >handle..</text>
+</g>
+<g >
+<title>png_read_row (2 samples, 3.28%)</title><rect x="261.5" y="517" width="38.7" height="15.0" fill="rgb(239,146,21)" rx="2" ry="2" />
+<text  x="264.48" y="527.5" >png..</text>
+</g>
+<g >
+<title>lo_documentLoadWithOptions (1 samples, 1.64%)</title><rect x="184.1" y="933" width="19.3" height="15.0" fill="rgb(218,87,0)" rx="2" ry="2" />
+<text  x="187.10" y="943.5" ></text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="938.5" y="405" width="19.4" height="15.0" fill="rgb(245,14,10)" rx="2" ry="2" />
+<text  x="941.52" y="415.5" ></text>
+</g>
+<g >
+<title>oox::PropertySet::setProperties (1 samples, 1.64%)</title><rect x="996.6" y="389" width="19.3" height="15.0" fill="rgb(210,192,21)" rx="2" ry="2" />
+<text  x="999.56" y="399.5" ></text>
+</g>
+<g >
+<title>SvpSalGraphics::DrawSalLayout (1 samples, 1.64%)</title><rect x="145.4" y="581" width="19.4" height="15.0" fill="rgb(244,89,48)" rx="2" ry="2" />
+<text  x="148.41" y="591.5" ></text>
+</g>
+<g >
+<title>oox::ppt::SlideFragmentHandler::onCreateContext (1 samples, 1.64%)</title><rect x="764.4" y="229" width="19.4" height="15.0" fill="rgb(228,196,47)" rx="2" ry="2" />
+<text  x="767.43" y="239.5" ></text>
+</g>
+<g >
+<title>sw::DocumentLayoutManager::ClearSwLayouterEntries (1 samples, 1.64%)</title><rect x="629.0" y="293" width="19.4" height="15.0" fill="rgb(215,7,34)" rx="2" ry="2" />
+<text  x="632.02" y="303.5" ></text>
+</g>
+<g >
+<title>EditEngine::SetUpdateLayout (1 samples, 1.64%)</title><rect x="977.2" y="325" width="19.4" height="15.0" fill="rgb(236,179,8)" rx="2" ry="2" />
+<text  x="980.21" y="335.5" ></text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="938.5" y="421" width="19.4" height="15.0" fill="rgb(250,27,8)" rx="2" ry="2" />
+<text  x="941.52" y="431.5" ></text>
+</g>
+<g >
+<title>VclBox::setAllocation (4 samples, 6.56%)</title><rect x="880.5" y="709" width="77.4" height="15.0" fill="rgb(242,1,0)" rx="2" ry="2" />
+<text  x="883.49" y="719.5" >VclBox::..</text>
+</g>
+<g >
+<title>KitSocketPoll::kitPoll (3 samples, 4.92%)</title><rect x="977.2" y="901" width="58.0" height="15.0" fill="rgb(212,72,49)" rx="2" ry="2" />
+<text  x="980.21" y="911.5" >KitSoc..</text>
+</g>
+<g >
+<title>GraphicFilter::readPNG (3 samples, 4.92%)</title><rect x="261.5" y="533" width="58.0" height="15.0" fill="rgb(205,71,33)" rx="2" ry="2" />
+<text  x="264.48" y="543.5" >Graphi..</text>
+</g>
+<g >
+<title>Session::handleMessage (31 samples, 50.82%)</title><rect x="261.5" y="757" width="599.6" height="15.0" fill="rgb(249,146,35)" rx="2" ry="2" />
+<text  x="264.48" y="767.5" >Session::handleMessage</text>
+</g>
+<g >
+<title>vcl::pngWrite (1 samples, 1.64%)</title><rect x="841.8" y="517" width="19.3" height="15.0" fill="rgb(238,206,43)" rx="2" ry="2" />
+<text  x="844.80" y="527.5" ></text>
+</g>
+<g >
+<title>oox::drawingml::TextParagraphProperties::pushToPropSet (1 samples, 1.64%)</title><rect x="1035.2" y="1045" width="19.4" height="15.0" fill="rgb(252,33,34)" rx="2" ry="2" />
+<text  x="1038.25" y="1055.5" ></text>
+</g>
+<g >
+<title>GraphicFilter::ExportGraphic (1 samples, 1.64%)</title><rect x="841.8" y="533" width="19.3" height="15.0" fill="rgb(247,88,2)" rx="2" ry="2" />
+<text  x="844.80" y="543.5" ></text>
+</g>
+<g >
+<title>WopiStorage::downloadStorageFileToLocal (1 samples, 1.64%)</title><rect x="106.7" y="837" width="19.4" height="15.0" fill="rgb(232,88,3)" rx="2" ry="2" />
+<text  x="109.72" y="847.5" ></text>
+</g>
+<g >
+<title>oox::core::FilterBase::filter (1 samples, 1.64%)</title><rect x="184.1" y="757" width="19.3" height="15.0" fill="rgb(221,86,33)" rx="2" ry="2" />
+<text  x="187.10" y="767.5" ></text>
+</g>
+<g >
+<title>SdrPaintView::CompleteRedraw (1 samples, 1.64%)</title><rect x="957.9" y="677" width="19.3" height="15.0" fill="rgb(215,37,3)" rx="2" ry="2" />
+<text  x="960.87" y="687.5" ></text>
+</g>
+<g >
+<title>sax_fastparser::FastSaxParserImpl::parseStream (1 samples, 1.64%)</title><rect x="629.0" y="469" width="19.4" height="15.0" fill="rgb(254,223,48)" rx="2" ry="2" />
+<text  x="632.02" y="479.5" ></text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="822.5" y="181" width="19.3" height="15.0" fill="rgb(240,185,0)" rx="2" ry="2" />
+<text  x="825.46" y="191.5" ></text>
+</g>
+<g >
+<title>OutputDevice::GetTextArray (1 samples, 1.64%)</title><rect x="899.8" y="405" width="19.4" height="15.0" fill="rgb(240,17,0)" rx="2" ry="2" />
+<text  x="902.84" y="415.5" ></text>
+</g>
+<g >
+<title>ScDocShell::LoadXML (2 samples, 3.28%)</title><rect x="590.3" y="517" width="38.7" height="15.0" fill="rgb(229,18,13)" rx="2" ry="2" />
+<text  x="593.33" y="527.5" >ScD..</text>
+</g>
+<g >
+<title>GraphicFilter::FilterCallback (1 samples, 1.64%)</title><rect x="532.3" y="597" width="19.3" height="15.0" fill="rgb(224,15,19)" rx="2" ry="2" />
+<text  x="535.30" y="607.5" ></text>
+</g>
+<g >
+<title>sd::PreviewRenderer::RenderPage (1 samples, 1.64%)</title><rect x="957.9" y="725" width="19.3" height="15.0" fill="rgb(240,91,24)" rx="2" ry="2" />
+<text  x="960.87" y="735.5" ></text>
+</g>
+<g >
+<title>EditEngine::GetAttribs (1 samples, 1.64%)</title><rect x="1073.9" y="933" width="19.4" height="15.0" fill="rgb(247,183,44)" rx="2" ry="2" />
+<text  x="1076.93" y="943.5" ></text>
+</g>
+<g >
+<title>comphelper::OAccessible::getBounds (1 samples, 1.64%)</title><rect x="861.1" y="549" width="19.4" height="15.0" fill="rgb(230,186,51)" rx="2" ry="2" />
+<text  x="864.15" y="559.5" ></text>
+</g>
+<g >
+<title>SdPage::SdPage (1 samples, 1.64%)</title><rect x="648.4" y="309" width="19.3" height="15.0" fill="rgb(233,170,18)" rx="2" ry="2" />
+<text  x="651.36" y="319.5" ></text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="609.7" y="117" width="19.3" height="15.0" fill="rgb(210,37,14)" rx="2" ry="2" />
+<text  x="612.67" y="127.5" ></text>
+</g>
+<g >
+<title>read (1 samples, 1.64%)</title><rect x="106.7" y="549" width="19.4" height="15.0" fill="rgb(237,78,26)" rx="2" ry="2" />
+<text  x="109.72" y="559.5" ></text>
+</g>
+<g >
+<title>SdrPaintView::CompleteRedraw (1 samples, 1.64%)</title><rect x="145.4" y="885" width="19.4" height="15.0" fill="rgb(234,94,7)" rx="2" ry="2" />
+<text  x="148.41" y="895.5" ></text>
+</g>
+<g >
+<title>SvxTextEditSource::unlock (1 samples, 1.64%)</title><rect x="184.1" y="533" width="19.3" height="15.0" fill="rgb(229,169,41)" rx="2" ry="2" />
+<text  x="187.10" y="543.5" ></text>
+</g>
+<g >
+<title>framework::LoadEnv::impl_loadContent (3 samples, 4.92%)</title><rect x="977.2" y="693" width="58.0" height="15.0" fill="rgb(224,96,5)" rx="2" ry="2" />
+<text  x="980.21" y="703.5" >framew..</text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="1035.2" y="901" width="19.4" height="15.0" fill="rgb(253,187,37)" rx="2" ry="2" />
+<text  x="1038.25" y="911.5" ></text>
+</g>
+<g >
+<title>Graphic::GetBitmap (1 samples, 1.64%)</title><rect x="957.9" y="421" width="19.3" height="15.0" fill="rgb(249,173,5)" rx="2" ry="2" />
+<text  x="960.87" y="431.5" ></text>
+</g>
+<g >
+<title>[libcairo-lo.so.2] (1 samples, 1.64%)</title><rect x="145.4" y="469" width="19.4" height="15.0" fill="rgb(217,173,22)" rx="2" ry="2" />
+<text  x="148.41" y="479.5" ></text>
+</g>
+<g >
+<title>sw::DocumentContentOperationsManager::InsertItemSet (1 samples, 1.64%)</title><rect x="629.0" y="325" width="19.4" height="15.0" fill="rgb(231,203,9)" rx="2" ry="2" />
+<text  x="632.02" y="335.5" ></text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="300.2" y="501" width="19.3" height="15.0" fill="rgb(220,59,37)" rx="2" ry="2" />
+<text  x="303.16" y="511.5" ></text>
+</g>
+<g >
+<title>ImpGraphic::swapIn (3 samples, 4.92%)</title><rect x="261.5" y="581" width="58.0" height="15.0" fill="rgb(243,103,10)" rx="2" ry="2" />
+<text  x="264.48" y="591.5" >ImpGra..</text>
+</g>
+<g >
+<title>VclContainer::setLayoutPosSize (4 samples, 6.56%)</title><rect x="880.5" y="725" width="77.4" height="15.0" fill="rgb(222,174,1)" rx="2" ry="2" />
+<text  x="883.49" y="735.5" >VclConta..</text>
+</g>
+<g >
+<title>decltype  (1 samples, 1.64%)</title><rect x="10.0" y="1045" width="19.3" height="15.0" fill="rgb(223,83,2)" rx="2" ry="2" />
+<text  x="13.00" y="1055.5" ></text>
+</g>
+<g >
+<title>net::pollDescriptors (3 samples, 4.92%)</title><rect x="48.7" y="789" width="58.0" height="15.0" fill="rgb(215,11,48)" rx="2" ry="2" />
+<text  x="51.69" y="799.5" >net::p..</text>
+</g>
+<g >
+<title>SocketPoll::poll (1 samples, 1.64%)</title><rect x="29.3" y="789" width="19.4" height="15.0" fill="rgb(248,102,12)" rx="2" ry="2" />
+<text  x="32.34" y="799.5" ></text>
+</g>
+<g >
+<title>syscall (2 samples, 3.28%)</title><rect x="261.5" y="421" width="38.7" height="15.0" fill="rgb(225,44,13)" rx="2" ry="2" />
+<text  x="264.48" y="431.5" >sys..</text>
+</g>
+<g >
+<title>ChildSession::getCommandValues (1 samples, 1.64%)</title><rect x="532.3" y="725" width="19.3" height="15.0" fill="rgb(242,220,42)" rx="2" ry="2" />
+<text  x="535.30" y="735.5" ></text>
+</g>
+<g >
+<title>ssl3_read_bytes (1 samples, 1.64%)</title><rect x="106.7" y="661" width="19.4" height="15.0" fill="rgb(223,47,3)" rx="2" ry="2" />
+<text  x="109.72" y="671.5" ></text>
+</g>
+<g >
+<title>ImplSVMain (1 samples, 1.64%)</title><rect x="1093.3" y="981" width="19.3" height="15.0" fill="rgb(209,53,47)" rx="2" ry="2" />
+<text  x="1096.28" y="991.5" ></text>
+</g>
+<g >
+<title>DocumentBroker::getBrowserSettingSync (3 samples, 4.92%)</title><rect x="48.7" y="885" width="58.0" height="15.0" fill="rgb(241,47,34)" rx="2" ry="2" />
+<text  x="51.69" y="895.5" >Docume..</text>
+</g>
+<g >
+<title>SvxFont::QuickGetTextSize (2 samples, 3.28%)</title><rect x="899.8" y="437" width="38.7" height="15.0" fill="rgb(251,79,47)" rx="2" ry="2" />
+<text  x="902.84" y="447.5" >Svx..</text>
+</g>
+<g >
+<title>makeGlyphsSubset (1 samples, 1.64%)</title><rect x="919.2" y="389" width="19.3" height="15.0" fill="rgb(245,6,10)" rx="2" ry="2" />
+<text  x="922.18" y="399.5" ></text>
+</g>
+<g >
+<title>ScCellRangesBase::setPropertyValuesTolerant (2 samples, 3.28%)</title><rect x="590.3" y="293" width="38.7" height="15.0" fill="rgb(225,48,28)" rx="2" ry="2" />
+<text  x="593.33" y="303.5" >ScC..</text>
+</g>
+<g >
+<title>SdXImpressDocument::writeVectorThumbnail (3 samples, 4.92%)</title><rect x="261.5" y="677" width="58.0" height="15.0" fill="rgb(247,12,0)" rx="2" ry="2" />
+<text  x="264.48" y="687.5" >SdXImp..</text>
+</g>
+<g >
+<title>std::ostream::write (1 samples, 1.64%)</title><rect x="29.3" y="709" width="19.4" height="15.0" fill="rgb(226,18,0)" rx="2" ry="2" />
+<text  x="32.34" y="719.5" ></text>
+</g>
+<g >
+<title>[unknown] (1 samples, 1.64%)</title><rect x="1112.6" y="1061" width="19.4" height="15.0" fill="rgb(242,9,22)" rx="2" ry="2" />
+<text  x="1115.62" y="1071.5" ></text>
+</g>
+<g >
+<title>sdr::contact::ViewObjectContact::checkForPrimitive2DAnimations (1 samples, 1.64%)</title><rect x="957.9" y="533" width="19.3" height="15.0" fill="rgb(219,55,20)" rx="2" ry="2" />
+<text  x="960.87" y="543.5" ></text>
+</g>
+<g >
+<title>sax_fastparser::FastSaxParserImpl::parseStream (1 samples, 1.64%)</title><rect x="764.4" y="277" width="19.4" height="15.0" fill="rgb(252,156,35)" rx="2" ry="2" />
+<text  x="767.43" y="287.5" ></text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="783.8" y="341" width="19.3" height="15.0" fill="rgb(211,68,7)" rx="2" ry="2" />
+<text  x="786.77" y="351.5" ></text>
+</g>
+<g >
+<title>framework::LoadEnv::loadComponentFromURL (1 samples, 1.64%)</title><rect x="1093.3" y="725" width="19.3" height="15.0" fill="rgb(232,218,53)" rx="2" ry="2" />
+<text  x="1096.28" y="735.5" ></text>
+</g>
+<g >
+<title>sd::(anonymous namespace)::hashSlides (2 samples, 3.28%)</title><rect x="803.1" y="581" width="38.7" height="15.0" fill="rgb(207,220,38)" rx="2" ry="2" />
+<text  x="806.11" y="591.5" >sd:..</text>
+</g>
+<g >
+<title>framework::LoadEnv::startLoading (12 samples, 19.67%)</title><rect x="551.6" y="629" width="232.2" height="15.0" fill="rgb(236,171,31)" rx="2" ry="2" />
+<text  x="554.64" y="639.5" >framework::LoadEnv::startLoading</text>
+</g>
+<g >
+<title>Document::onLoad (1 samples, 1.64%)</title><rect x="184.1" y="965" width="19.3" height="15.0" fill="rgb(205,216,11)" rx="2" ry="2" />
+<text  x="187.10" y="975.5" ></text>
+</g>
+<g >
+<title>ImpEditEngine::FormatParagraphs (1 samples, 1.64%)</title><rect x="184.1" y="453" width="19.3" height="15.0" fill="rgb(230,158,1)" rx="2" ry="2" />
+<text  x="187.10" y="463.5" ></text>
+</g>
+<g >
+<title>startMainLoop (1 samples, 1.64%)</title><rect x="1093.3" y="1029" width="19.3" height="15.0" fill="rgb(249,82,5)" rx="2" ry="2" />
+<text  x="1096.28" y="1039.5" ></text>
+</g>
+<g >
+<title>SwXTextCursor::setPropertyValue (1 samples, 1.64%)</title><rect x="629.0" y="389" width="19.4" height="15.0" fill="rgb(206,166,19)" rx="2" ry="2" />
+<text  x="632.02" y="399.5" ></text>
+</g>
+<g >
+<title>oox::core::XmlFilterBase::importFragment (7 samples, 11.48%)</title><rect x="648.4" y="453" width="135.4" height="15.0" fill="rgb(217,151,7)" rx="2" ry="2" />
+<text  x="651.36" y="463.5" >oox::core::XmlFil..</text>
+</g>
+<g >
+<title>std::__shared_ptr&lt;oox::ppt::SlidePersist,  (1 samples, 1.64%)</title><rect x="745.1" y="325" width="19.3" height="15.0" fill="rgb(233,128,21)" rx="2" ry="2" />
+<text  x="748.08" y="335.5" ></text>
+</g>
+<g >
+<title>vcl::Window::ImplCallResize (4 samples, 6.56%)</title><rect x="880.5" y="549" width="77.4" height="15.0" fill="rgb(254,185,34)" rx="2" ry="2" />
+<text  x="883.49" y="559.5" >vcl::Win..</text>
+</g>
+<g >
+<title>SfxBaseModel::storeToURL (1 samples, 1.64%)</title><rect x="145.4" y="1013" width="19.4" height="15.0" fill="rgb(227,36,22)" rx="2" ry="2" />
+<text  x="148.41" y="1023.5" ></text>
+</g>
+<g >
+<title>drawinglayer::processor2d::CairoPixelProcessor2D::processBasePrimitive2D (1 samples, 1.64%)</title><rect x="145.4" y="789" width="19.4" height="15.0" fill="rgb(225,160,49)" rx="2" ry="2" />
+<text  x="148.41" y="799.5" ></text>
+</g>
+<g >
+<title>oox::core::XmlFilterBase::importFragment (2 samples, 3.28%)</title><rect x="706.4" y="309" width="38.7" height="15.0" fill="rgb(222,64,10)" rx="2" ry="2" />
+<text  x="709.39" y="319.5" >oox..</text>
+</g>
+<g >
+<title>__restore_rt (3 samples, 4.92%)</title><rect x="48.7" y="757" width="58.0" height="15.0" fill="rgb(238,35,43)" rx="2" ry="2" />
+<text  x="51.69" y="767.5" >__rest..</text>
+</g>
+<g >
+<title>sax_fastparser::FastSaxParserImpl::parseStream (1 samples, 1.64%)</title><rect x="551.6" y="405" width="19.4" height="15.0" fill="rgb(215,202,53)" rx="2" ry="2" />
+<text  x="554.64" y="415.5" ></text>
+</g>
+<g >
+<title>SdPage::SetAutoLayout (1 samples, 1.64%)</title><rect x="667.7" y="293" width="19.3" height="15.0" fill="rgb(247,203,22)" rx="2" ry="2" />
+<text  x="670.70" y="303.5" ></text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="841.8" y="373" width="19.3" height="15.0" fill="rgb(238,154,42)" rx="2" ry="2" />
+<text  x="844.80" y="383.5" ></text>
+</g>
+<g >
+<title>WeldEditView::Resize (4 samples, 6.56%)</title><rect x="880.5" y="517" width="77.4" height="15.0" fill="rgb(224,204,15)" rx="2" ry="2" />
+<text  x="883.49" y="527.5" >WeldEdit..</text>
+</g>
+<g >
+<title>handleUserProfileSignal (3 samples, 4.92%)</title><rect x="48.7" y="741" width="58.0" height="15.0" fill="rgb(254,27,26)" rx="2" ry="2" />
+<text  x="51.69" y="751.5" >handle..</text>
+</g>
+<g >
+<title>SdDrawPagesAccess::insertNewByIndex (1 samples, 1.64%)</title><rect x="648.4" y="357" width="19.3" height="15.0" fill="rgb(240,171,16)" rx="2" ry="2" />
+<text  x="651.36" y="367.5" ></text>
+</g>
+<g >
+<title>oox::core::FastParser::parseStream (2 samples, 3.28%)</title><rect x="706.4" y="261" width="38.7" height="15.0" fill="rgb(254,105,9)" rx="2" ry="2" />
+<text  x="709.39" y="271.5" >oox..</text>
+</g>
+<g >
+<title>Outliner::SetText (1 samples, 1.64%)</title><rect x="996.6" y="229" width="19.3" height="15.0" fill="rgb(227,197,18)" rx="2" ry="2" />
+<text  x="999.56" y="239.5" ></text>
+</g>
+<g >
+<title>cairo_show_glyphs (1 samples, 1.64%)</title><rect x="145.4" y="549" width="19.4" height="15.0" fill="rgb(245,128,20)" rx="2" ry="2" />
+<text  x="148.41" y="559.5" ></text>
+</g>
+<g >
+<title>oox::core::XmlFilterBase::importFragment (1 samples, 1.64%)</title><rect x="551.6" y="453" width="19.4" height="15.0" fill="rgb(225,210,24)" rx="2" ry="2" />
+<text  x="554.64" y="463.5" ></text>
+</g>
+<g >
+<title>lo_documentLoadWithOptions (1 samples, 1.64%)</title><rect x="1093.3" y="757" width="19.3" height="15.0" fill="rgb(250,219,52)" rx="2" ry="2" />
+<text  x="1096.28" y="767.5" ></text>
+</g>
+<g >
+<title>SwTranslateHelper::TranslateRanges (11 samples, 18.03%)</title><rect x="319.5" y="629" width="212.8" height="15.0" fill="rgb(243,226,48)" rx="2" ry="2" />
+<text  x="322.51" y="639.5" >SwTranslateHelper::Translate..</text>
+</g>
+<g >
+<title>ChildSession::_handleInput (1 samples, 1.64%)</title><rect x="1093.3" y="821" width="19.3" height="15.0" fill="rgb(226,98,0)" rx="2" ry="2" />
+<text  x="1096.28" y="831.5" ></text>
+</g>
+<g >
+<title>ScMyStyleRanges::SetStylesToRanges (2 samples, 3.28%)</title><rect x="590.3" y="373" width="38.7" height="15.0" fill="rgb(239,122,45)" rx="2" ry="2" />
+<text  x="593.33" y="383.5" >ScM..</text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="880.5" y="373" width="19.3" height="15.0" fill="rgb(220,187,45)" rx="2" ry="2" />
+<text  x="883.49" y="383.5" ></text>
+</g>
+<g >
+<title>[libz.so.1.2.13] (1 samples, 1.64%)</title><rect x="841.8" y="437" width="19.3" height="15.0" fill="rgb(236,143,39)" rx="2" ry="2" />
+<text  x="844.80" y="447.5" ></text>
+</g>
+<g >
+<title>Session::handleMessage (3 samples, 4.92%)</title><rect x="977.2" y="853" width="58.0" height="15.0" fill="rgb(216,43,7)" rx="2" ry="2" />
+<text  x="980.21" y="863.5" >Sessio..</text>
+</g>
+<g >
+<title>ScDocRowHeightUpdater::updateAll (1 samples, 1.64%)</title><rect x="571.0" y="421" width="19.3" height="15.0" fill="rgb(210,136,52)" rx="2" ry="2" />
+<text  x="573.98" y="431.5" ></text>
+</g>
+<g >
+<title>ImpEditEngine::FormatParagraphs (1 samples, 1.64%)</title><rect x="822.5" y="341" width="19.3" height="15.0" fill="rgb(234,225,2)" rx="2" ry="2" />
+<text  x="825.46" y="351.5" ></text>
+</g>
+<g >
+<title>ImpEditEngine::SeekCursor (1 samples, 1.64%)</title><rect x="977.2" y="229" width="19.4" height="15.0" fill="rgb(235,71,6)" rx="2" ry="2" />
+<text  x="980.21" y="239.5" ></text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="648.4" y="197" width="19.3" height="15.0" fill="rgb(213,90,21)" rx="2" ry="2" />
+<text  x="651.36" y="207.5" ></text>
+</g>
+<g >
+<title>RemoteJSONPoll::pollingThread (3 samples, 4.92%)</title><rect x="1132.0" y="997" width="58.0" height="15.0" fill="rgb(234,143,50)" rx="2" ry="2" />
+<text  x="1134.97" y="1007.5" >Remote..</text>
+</g>
+<g >
+<title>sw::annotation::SwAnnotationWin::SetPostItText (1 samples, 1.64%)</title><rect x="861.1" y="709" width="19.4" height="15.0" fill="rgb(250,41,4)" rx="2" ry="2" />
+<text  x="864.15" y="719.5" ></text>
+</g>
+<g >
+<title>ScDocFunc::ApplyStyle (2 samples, 3.28%)</title><rect x="590.3" y="261" width="38.7" height="15.0" fill="rgb(206,144,46)" rx="2" ry="2" />
+<text  x="593.33" y="271.5" >ScD..</text>
+</g>
+<g >
+<title>SslStreamSocket::readData (1 samples, 1.64%)</title><rect x="106.7" y="709" width="19.4" height="15.0" fill="rgb(235,193,48)" rx="2" ry="2" />
+<text  x="109.72" y="719.5" ></text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="977.2" y="165" width="19.4" height="15.0" fill="rgb(226,140,45)" rx="2" ry="2" />
+<text  x="980.21" y="175.5" ></text>
+</g>
+<g >
+<title>SfxObjectShell::ImportFrom (2 samples, 3.28%)</title><rect x="551.6" y="533" width="38.7" height="15.0" fill="rgb(246,118,30)" rx="2" ry="2" />
+<text  x="554.64" y="543.5" >Sfx..</text>
+</g>
+<g >
+<title>ContentNode::SetStyleSheet (1 samples, 1.64%)</title><rect x="996.6" y="133" width="19.3" height="15.0" fill="rgb(248,208,37)" rx="2" ry="2" />
+<text  x="999.56" y="143.5" ></text>
+</g>
+<g >
+<title>hb_shape_plan_execute (1 samples, 1.64%)</title><rect x="184.1" y="325" width="19.3" height="15.0" fill="rgb(243,104,33)" rx="2" ry="2" />
+<text  x="187.10" y="335.5" ></text>
+</g>
+<g >
+<title>lokit_main (1 samples, 1.64%)</title><rect x="1093.3" y="1045" width="19.3" height="15.0" fill="rgb(218,14,9)" rx="2" ry="2" />
+<text  x="1096.28" y="1055.5" ></text>
+</g>
+<g >
+<title>oox::xls::WorkbookGlobals::finalize (1 samples, 1.64%)</title><rect x="571.0" y="453" width="19.3" height="15.0" fill="rgb(252,171,37)" rx="2" ry="2" />
+<text  x="573.98" y="463.5" ></text>
+</g>
+<g >
+<title>jsdialog::ExecuteAction (11 samples, 18.03%)</title><rect x="319.5" y="677" width="212.8" height="15.0" fill="rgb(230,139,1)" rx="2" ry="2" />
+<text  x="322.51" y="687.5" >jsdialog::ExecuteAction</text>
+</g>
+<g >
+<title>oox::core::XmlFilterBase::importFragment (1 samples, 1.64%)</title><rect x="184.1" y="725" width="19.3" height="15.0" fill="rgb(220,32,19)" rx="2" ry="2" />
+<text  x="187.10" y="735.5" ></text>
+</g>
+<g >
+<title>oox::drawingml::TextParagraphProperties::pushToPropSet (1 samples, 1.64%)</title><rect x="1073.9" y="1029" width="19.4" height="15.0" fill="rgb(240,142,52)" rx="2" ry="2" />
+<text  x="1076.93" y="1039.5" ></text>
+</g>
+<g >
+<title>__restore_rt (2 samples, 3.28%)</title><rect x="261.5" y="453" width="38.7" height="15.0" fill="rgb(218,87,47)" rx="2" ry="2" />
+<text  x="264.48" y="463.5" >__r..</text>
+</g>
+<g >
+<title>lo_documentLoadWithOptions (3 samples, 4.92%)</title><rect x="977.2" y="773" width="58.0" height="15.0" fill="rgb(224,118,50)" rx="2" ry="2" />
+<text  x="980.21" y="783.5" >lo_doc..</text>
+</g>
+<g >
+<title>unsigned int o3tl::iterateCodePoints&lt;int&gt; (1 samples, 1.64%)</title><rect x="919.2" y="373" width="19.3" height="15.0" fill="rgb(235,162,30)" rx="2" ry="2" />
+<text  x="922.18" y="383.5" ></text>
+</g>
+<g >
+<title>ScXMLImportWrapper::Import (2 samples, 3.28%)</title><rect x="590.3" y="501" width="38.7" height="15.0" fill="rgb(251,170,4)" rx="2" ry="2" />
+<text  x="593.33" y="511.5" >ScX..</text>
+</g>
+<g >
+<title>oox::ppt::PowerPointImport::filter (1 samples, 1.64%)</title><rect x="184.1" y="773" width="19.3" height="15.0" fill="rgb(229,206,5)" rx="2" ry="2" />
+<text  x="187.10" y="783.5" ></text>
+</g>
+<g >
+<title>ImpEditEngine::GetJustification (1 samples, 1.64%)</title><rect x="861.1" y="453" width="19.4" height="15.0" fill="rgb(212,200,43)" rx="2" ry="2" />
+<text  x="864.15" y="463.5" ></text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="590.3" y="85" width="19.4" height="15.0" fill="rgb(209,104,28)" rx="2" ry="2" />
+<text  x="593.33" y="95.5" ></text>
+</g>
+<g >
+<title>sd::DrawDocShell::ImportFrom (1 samples, 1.64%)</title><rect x="1093.3" y="629" width="19.3" height="15.0" fill="rgb(227,218,47)" rx="2" ry="2" />
+<text  x="1096.28" y="639.5" ></text>
+</g>
+<g >
+<title>Document::load (12 samples, 19.67%)</title><rect x="551.6" y="693" width="232.2" height="15.0" fill="rgb(245,14,36)" rx="2" ry="2" />
+<text  x="554.64" y="703.5" >Document::load</text>
+</g>
+<g >
+<title>oox::drawingml::Shape::createAndInsert (1 samples, 1.64%)</title><rect x="977.2" y="389" width="19.4" height="15.0" fill="rgb(221,128,28)" rx="2" ry="2" />
+<text  x="980.21" y="399.5" ></text>
+</g>
+<g >
+<title>oox::drawingml::(anonymous namespace)::ActionLockGuard::~ActionLockGuard (1 samples, 1.64%)</title><rect x="977.2" y="373" width="19.4" height="15.0" fill="rgb(248,26,0)" rx="2" ry="2" />
+<text  x="980.21" y="383.5" ></text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="106.7" y="501" width="19.4" height="15.0" fill="rgb(234,100,45)" rx="2" ry="2" />
+<text  x="109.72" y="511.5" ></text>
+</g>
+<g >
+<title>oox::core::FastParser::parseStream (3 samples, 4.92%)</title><rect x="977.2" y="533" width="58.0" height="15.0" fill="rgb(229,145,4)" rx="2" ry="2" />
+<text  x="980.21" y="543.5" >oox::c..</text>
+</g>
+<g >
+<title>VclViewport::setAllocation (4 samples, 6.56%)</title><rect x="880.5" y="645" width="77.4" height="15.0" fill="rgb(206,173,20)" rx="2" ry="2" />
+<text  x="883.49" y="655.5" >VclViewp..</text>
+</g>
+<g >
+<title>drawinglayer::processor2d::BaseProcessor2D::process (1 samples, 1.64%)</title><rect x="957.9" y="517" width="19.3" height="15.0" fill="rgb(215,113,38)" rx="2" ry="2" />
+<text  x="960.87" y="527.5" ></text>
+</g>
+<g >
+<title>SfxItemSet::PutImpl (1 samples, 1.64%)</title><rect x="803.1" y="245" width="19.4" height="15.0" fill="rgb(221,129,5)" rx="2" ry="2" />
+<text  x="806.11" y="255.5" ></text>
+</g>
+<g >
+<title>VclBox::setAllocation (4 samples, 6.56%)</title><rect x="880.5" y="741" width="77.4" height="15.0" fill="rgb(242,139,46)" rx="2" ry="2" />
+<text  x="883.49" y="751.5" >VclBox::..</text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="1073.9" y="853" width="19.4" height="15.0" fill="rgb(209,218,28)" rx="2" ry="2" />
+<text  x="1076.93" y="863.5" ></text>
+</g>
+<g >
+<title>oox::ppt::PowerPointImport::importDocument (1 samples, 1.64%)</title><rect x="184.1" y="741" width="19.3" height="15.0" fill="rgb(211,13,26)" rx="2" ry="2" />
+<text  x="187.10" y="751.5" ></text>
+</g>
+<g >
+<title>__restore_rt (1 samples, 1.64%)</title><rect x="687.0" y="197" width="19.4" height="15.0" fill="rgb(242,39,18)" rx="2" ry="2" />
+<text  x="690.05" y="207.5" ></text>
+</g>
+<g >
+<title>Document::forwardToChild (3 samples, 4.92%)</title><rect x="977.2" y="869" width="58.0" height="15.0" fill="rgb(211,63,3)" rx="2" ry="2" />
+<text  x="980.21" y="879.5" >Docume..</text>
+</g>
+<g >
+<title>oox::drawingml::TextParagraphProperties::TextParagraphProperties (1 samples, 1.64%)</title><rect x="745.1" y="277" width="19.3" height="15.0" fill="rgb(239,110,32)" rx="2" ry="2" />
+<text  x="748.08" y="287.5" ></text>
+</g>
+<g >
+<title>SfxItemSet::Set (1 samples, 1.64%)</title><rect x="1073.9" y="901" width="19.4" height="15.0" fill="rgb(252,224,54)" rx="2" ry="2" />
+<text  x="1076.93" y="911.5" ></text>
+</g>
+<g >
+<title>SvxUnoTextCursor::setString (1 samples, 1.64%)</title><rect x="1054.6" y="1029" width="19.3" height="15.0" fill="rgb(223,193,26)" rx="2" ry="2" />
+<text  x="1057.59" y="1039.5" ></text>
+</g>
+<g >
+<title>framework::LoadEnv::impl_loadContent (12 samples, 19.67%)</title><rect x="551.6" y="597" width="232.2" height="15.0" fill="rgb(245,23,40)" rx="2" ry="2" />
+<text  x="554.64" y="607.5" >framework::LoadEnv::impl_loadC..</text>
+</g>
+<g >
+<title>SvXMLImportPropertyMapper::FillPropertySet (2 samples, 3.28%)</title><rect x="590.3" y="325" width="38.7" height="15.0" fill="rgb(206,218,6)" rx="2" ry="2" />
+<text  x="593.33" y="335.5" >SvX..</text>
+</g>
+<g >
+<title>SdXImpressDocument::getCommandValues (3 samples, 4.92%)</title><rect x="261.5" y="693" width="58.0" height="15.0" fill="rgb(212,29,25)" rx="2" ry="2" />
+<text  x="264.48" y="703.5" >SdXImp..</text>
+</g>
+<g >
+<title>read (1 samples, 1.64%)</title><rect x="222.8" y="997" width="19.3" height="15.0" fill="rgb(243,129,13)" rx="2" ry="2" />
+<text  x="225.79" y="1007.5" ></text>
+</g>
+<g >
+<title>sw::annotation::SwAnnotationWin::InitControls (1 samples, 1.64%)</title><rect x="861.1" y="725" width="19.4" height="15.0" fill="rgb(238,76,50)" rx="2" ry="2" />
+<text  x="864.15" y="735.5" ></text>
+</g>
+<g >
+<title>af_autofitter_load_glyph (1 samples, 1.64%)</title><rect x="164.8" y="1045" width="19.3" height="15.0" fill="rgb(214,11,19)" rx="2" ry="2" />
+<text  x="167.75" y="1055.5" ></text>
+</g>
+<g >
+<title>std::_Hashtable&lt;unsigned short, std::pair&lt;unsigned short const, SfxPoolItem const*&gt;, std::allocator&lt;std::pair&lt;unsigned short const, SfxPoolItem const*&gt; &gt;, std::__detail::_Select1st, std::equal_to&lt;unsigned short&gt;, std::hash&lt;unsigned short&gt;, std::__detail::_Mod_range_hashing, std::__detail::_Default_ranged_hash, std::__detail::_Prime_rehash_policy, std::__detail::_Hashtable_traits&lt;false, false, true&gt; &gt;::find (1 samples, 1.64%)</title><rect x="861.1" y="421" width="19.4" height="15.0" fill="rgb(237,148,35)" rx="2" ry="2" />
+<text  x="864.15" y="431.5" ></text>
+</g>
+<g >
+<title>oox::core::XmlFilterBase::importFragment (1 samples, 1.64%)</title><rect x="551.6" y="469" width="19.4" height="15.0" fill="rgb(210,82,18)" rx="2" ry="2" />
+<text  x="554.64" y="479.5" ></text>
+</g>
+<g >
+<title>_hb_ot_shape (1 samples, 1.64%)</title><rect x="184.1" y="309" width="19.3" height="15.0" fill="rgb(228,78,20)" rx="2" ry="2" />
+<text  x="187.10" y="319.5" ></text>
+</g>
+<g >
+<title>syscall (1 samples, 1.64%)</title><rect x="803.1" y="181" width="19.4" height="15.0" fill="rgb(235,13,5)" rx="2" ry="2" />
+<text  x="806.11" y="191.5" ></text>
+</g>
+<g >
+<title>oox::core::XmlFilterBase::importFragment (1 samples, 1.64%)</title><rect x="1093.3" y="533" width="19.3" height="15.0" fill="rgb(237,82,7)" rx="2" ry="2" />
+<text  x="1096.28" y="543.5" ></text>
+</g>
+<g >
+<title>oox::xls::WorkbookFragment::finalizeImport (1 samples, 1.64%)</title><rect x="551.6" y="389" width="19.4" height="15.0" fill="rgb(208,11,49)" rx="2" ry="2" />
+<text  x="554.64" y="399.5" ></text>
+</g>
+<g >
+<title>handleUserProfileSignal (1 samples, 1.64%)</title><rect x="764.4" y="165" width="19.4" height="15.0" fill="rgb(241,214,50)" rx="2" ry="2" />
+<text  x="767.43" y="175.5" ></text>
+</g>
+</g>
+</svg>
