@@ -1,0 +1,3453 @@
+<?xml version="1.0" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg version="1.1" width="1200" height="614" onload="init(evt)" viewBox="0 0 1200 614" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<!-- Flame graph stack visualization. See https://github.com/brendangregg/FlameGraph for latest version, and http://www.brendangregg.com/flamegraphs.html for examples. -->
+<!-- NOTES:  -->
+<defs>
+	<linearGradient id="background" y1="0" y2="1" x1="0" x2="0" >
+		<stop stop-color="#eeeeee" offset="5%" />
+		<stop stop-color="#eeeeb0" offset="95%" />
+	</linearGradient>
+</defs>
+<style type="text/css">
+	text { font-family:Verdana; font-size:12px; fill:rgb(0,0,0); }
+	#search, #ignorecase { opacity:0.1; cursor:pointer; }
+	#search:hover, #search.show, #ignorecase:hover, #ignorecase.show { opacity:1; }
+	#subtitle { text-anchor:middle; font-color:rgb(160,160,160); }
+	#title { text-anchor:middle; font-size:17px}
+	#unzoom { cursor:pointer; }
+	#frames > *:hover { stroke:black; stroke-width:0.5; cursor:pointer; }
+	.hide { display:none; }
+	.parent { opacity:0.5; }
+</style>
+<script type="text/ecmascript">
+<![CDATA[
+	"use strict";
+	var details, searchbtn, unzoombtn, matchedtxt, svg, searching, currentSearchTerm, ignorecase, ignorecaseBtn;
+	function init(evt) {
+		details = document.getElementById("details").firstChild;
+		searchbtn = document.getElementById("search");
+		ignorecaseBtn = document.getElementById("ignorecase");
+		unzoombtn = document.getElementById("unzoom");
+		matchedtxt = document.getElementById("matched");
+		svg = document.getElementsByTagName("svg")[0];
+		searching = 0;
+		currentSearchTerm = null;
+
+		// use GET parameters to restore a flamegraphs state.
+		var params = get_params();
+		if (params.x && params.y)
+			zoom(find_group(document.querySelector('[x="' + params.x + '"][y="' + params.y + '"]')));
+                if (params.s) search(params.s);
+	}
+
+	// event listeners
+	window.addEventListener("click", function(e) {
+		var target = find_group(e.target);
+		if (target) {
+			if (target.nodeName == "a") {
+				if (e.ctrlKey === false) return;
+				e.preventDefault();
+			}
+			if (target.classList.contains("parent")) unzoom(true);
+			zoom(target);
+			if (!document.querySelector('.parent')) {
+				// we have basically done a clearzoom so clear the url
+				var params = get_params();
+				if (params.x) delete params.x;
+				if (params.y) delete params.y;
+				history.replaceState(null, null, parse_params(params));
+				unzoombtn.classList.add("hide");
+				return;
+			}
+
+			// set parameters for zoom state
+			var el = target.querySelector("rect");
+			if (el && el.attributes && el.attributes.y && el.attributes._orig_x) {
+				var params = get_params()
+				params.x = el.attributes._orig_x.value;
+				params.y = el.attributes.y.value;
+				history.replaceState(null, null, parse_params(params));
+			}
+		}
+		else if (e.target.id == "unzoom") clearzoom();
+		else if (e.target.id == "search") search_prompt();
+		else if (e.target.id == "ignorecase") toggle_ignorecase();
+	}, false)
+
+	// mouse-over for info
+	// show
+	window.addEventListener("mouseover", function(e) {
+		var target = find_group(e.target);
+		if (target) details.nodeValue = "Function: " + g_to_text(target);
+	}, false)
+
+	// clear
+	window.addEventListener("mouseout", function(e) {
+		var target = find_group(e.target);
+		if (target) details.nodeValue = ' ';
+	}, false)
+
+	// ctrl-F for search
+	// ctrl-I to toggle case-sensitive search
+	window.addEventListener("keydown",function (e) {
+		if (e.keyCode === 114 || (e.ctrlKey && e.keyCode === 70)) {
+			e.preventDefault();
+			search_prompt();
+		}
+		else if (e.ctrlKey && e.keyCode === 73) {
+			e.preventDefault();
+			toggle_ignorecase();
+		}
+	}, false)
+
+	// functions
+	function get_params() {
+		var params = {};
+		var paramsarr = window.location.search.substr(1).split('&');
+		for (var i = 0; i < paramsarr.length; ++i) {
+			var tmp = paramsarr[i].split("=");
+			if (!tmp[0] || !tmp[1]) continue;
+			params[tmp[0]]  = decodeURIComponent(tmp[1]);
+		}
+		return params;
+	}
+	function parse_params(params) {
+		var uri = "?";
+		for (var key in params) {
+			uri += key + '=' + encodeURIComponent(params[key]) + '&';
+		}
+		if (uri.slice(-1) == "&")
+			uri = uri.substring(0, uri.length - 1);
+		if (uri == '?')
+			uri = window.location.href.split('?')[0];
+		return uri;
+	}
+	function find_child(node, selector) {
+		var children = node.querySelectorAll(selector);
+		if (children.length) return children[0];
+	}
+	function find_group(node) {
+		var parent = node.parentElement;
+		if (!parent) return;
+		if (parent.id == "frames") return node;
+		return find_group(parent);
+	}
+	function orig_save(e, attr, val) {
+		if (e.attributes["_orig_" + attr] != undefined) return;
+		if (e.attributes[attr] == undefined) return;
+		if (val == undefined) val = e.attributes[attr].value;
+		e.setAttribute("_orig_" + attr, val);
+	}
+	function orig_load(e, attr) {
+		if (e.attributes["_orig_"+attr] == undefined) return;
+		e.attributes[attr].value = e.attributes["_orig_" + attr].value;
+		e.removeAttribute("_orig_"+attr);
+	}
+	function g_to_text(e) {
+		var text = find_child(e, "title").firstChild.nodeValue;
+		return (text)
+	}
+	function g_to_func(e) {
+		var func = g_to_text(e);
+		// if there's any manipulation we want to do to the function
+		// name before it's searched, do it here before returning.
+		return (func);
+	}
+	function update_text(e) {
+		var r = find_child(e, "rect");
+		var t = find_child(e, "text");
+		var w = parseFloat(r.attributes.width.value) -3;
+		var txt = find_child(e, "title").textContent.replace(/\([^(]*\)$/,"");
+		t.attributes.x.value = parseFloat(r.attributes.x.value) + 3;
+
+		// Smaller than this size won't fit anything
+		if (w < 2 * 12 * 0.59) {
+			t.textContent = "";
+			return;
+		}
+
+		t.textContent = txt;
+		var sl = t.getSubStringLength(0, txt.length);
+		// check if only whitespace or if we can fit the entire string into width w
+		if (/^ *$/.test(txt) || sl < w)
+			return;
+
+		// this isn't perfect, but gives a good starting point
+		// and avoids calling getSubStringLength too often
+		var start = Math.floor((w/sl) * txt.length);
+		for (var x = start; x > 0; x = x-2) {
+			if (t.getSubStringLength(0, x + 2) <= w) {
+				t.textContent = txt.substring(0, x) + "..";
+				return;
+			}
+		}
+		t.textContent = "";
+	}
+
+	// zoom
+	function zoom_reset(e) {
+		if (e.attributes != undefined) {
+			orig_load(e, "x");
+			orig_load(e, "width");
+		}
+		if (e.childNodes == undefined) return;
+		for (var i = 0, c = e.childNodes; i < c.length; i++) {
+			zoom_reset(c[i]);
+		}
+	}
+	function zoom_child(e, x, ratio) {
+		if (e.attributes != undefined) {
+			if (e.attributes.x != undefined) {
+				orig_save(e, "x");
+				e.attributes.x.value = (parseFloat(e.attributes.x.value) - x - 10) * ratio + 10;
+				if (e.tagName == "text")
+					e.attributes.x.value = find_child(e.parentNode, "rect[x]").attributes.x.value + 3;
+			}
+			if (e.attributes.width != undefined) {
+				orig_save(e, "width");
+				e.attributes.width.value = parseFloat(e.attributes.width.value) * ratio;
+			}
+		}
+
+		if (e.childNodes == undefined) return;
+		for (var i = 0, c = e.childNodes; i < c.length; i++) {
+			zoom_child(c[i], x - 10, ratio);
+		}
+	}
+	function zoom_parent(e) {
+		if (e.attributes) {
+			if (e.attributes.x != undefined) {
+				orig_save(e, "x");
+				e.attributes.x.value = 10;
+			}
+			if (e.attributes.width != undefined) {
+				orig_save(e, "width");
+				e.attributes.width.value = parseInt(svg.width.baseVal.value) - (10 * 2);
+			}
+		}
+		if (e.childNodes == undefined) return;
+		for (var i = 0, c = e.childNodes; i < c.length; i++) {
+			zoom_parent(c[i]);
+		}
+	}
+	function zoom(node) {
+		var attr = find_child(node, "rect").attributes;
+		var width = parseFloat(attr.width.value);
+		var xmin = parseFloat(attr.x.value);
+		var xmax = parseFloat(xmin + width);
+		var ymin = parseFloat(attr.y.value);
+		var ratio = (svg.width.baseVal.value - 2 * 10) / width;
+
+		// XXX: Workaround for JavaScript float issues (fix me)
+		var fudge = 0.0001;
+
+		unzoombtn.classList.remove("hide");
+
+		var el = document.getElementById("frames").children;
+		for (var i = 0; i < el.length; i++) {
+			var e = el[i];
+			var a = find_child(e, "rect").attributes;
+			var ex = parseFloat(a.x.value);
+			var ew = parseFloat(a.width.value);
+			var upstack;
+			// Is it an ancestor
+			if (0 == 0) {
+				upstack = parseFloat(a.y.value) > ymin;
+			} else {
+				upstack = parseFloat(a.y.value) < ymin;
+			}
+			if (upstack) {
+				// Direct ancestor
+				if (ex <= xmin && (ex+ew+fudge) >= xmax) {
+					e.classList.add("parent");
+					zoom_parent(e);
+					update_text(e);
+				}
+				// not in current path
+				else
+					e.classList.add("hide");
+			}
+			// Children maybe
+			else {
+				// no common path
+				if (ex < xmin || ex + fudge >= xmax) {
+					e.classList.add("hide");
+				}
+				else {
+					zoom_child(e, xmin, ratio);
+					update_text(e);
+				}
+			}
+		}
+		search();
+	}
+	function unzoom(dont_update_text) {
+		unzoombtn.classList.add("hide");
+		var el = document.getElementById("frames").children;
+		for(var i = 0; i < el.length; i++) {
+			el[i].classList.remove("parent");
+			el[i].classList.remove("hide");
+			zoom_reset(el[i]);
+			if(!dont_update_text) update_text(el[i]);
+		}
+		search();
+	}
+	function clearzoom() {
+		unzoom();
+
+		// remove zoom state
+		var params = get_params();
+		if (params.x) delete params.x;
+		if (params.y) delete params.y;
+		history.replaceState(null, null, parse_params(params));
+	}
+
+	// search
+	function toggle_ignorecase() {
+		ignorecase = !ignorecase;
+		if (ignorecase) {
+			ignorecaseBtn.classList.add("show");
+		} else {
+			ignorecaseBtn.classList.remove("show");
+		}
+		reset_search();
+		search();
+	}
+	function reset_search() {
+		var el = document.querySelectorAll("#frames rect");
+		for (var i = 0; i < el.length; i++) {
+			orig_load(el[i], "fill")
+		}
+		var params = get_params();
+		delete params.s;
+		history.replaceState(null, null, parse_params(params));
+	}
+	function search_prompt() {
+		if (!searching) {
+			var term = prompt("Enter a search term (regexp " +
+			    "allowed, eg: ^ext4_)"
+			    + (ignorecase ? ", ignoring case" : "")
+			    + "\nPress Ctrl-i to toggle case sensitivity", "");
+			if (term != null) search(term);
+		} else {
+			reset_search();
+			searching = 0;
+			currentSearchTerm = null;
+			searchbtn.classList.remove("show");
+			searchbtn.firstChild.nodeValue = "Search"
+			matchedtxt.classList.add("hide");
+			matchedtxt.firstChild.nodeValue = ""
+		}
+	}
+	function search(term) {
+		if (term) currentSearchTerm = term;
+
+		var re = new RegExp(currentSearchTerm, ignorecase ? 'i' : '');
+		var el = document.getElementById("frames").children;
+		var matches = new Object();
+		var maxwidth = 0;
+		for (var i = 0; i < el.length; i++) {
+			var e = el[i];
+			var func = g_to_func(e);
+			var rect = find_child(e, "rect");
+			if (func == null || rect == null)
+				continue;
+
+			// Save max width. Only works as we have a root frame
+			var w = parseFloat(rect.attributes.width.value);
+			if (w > maxwidth)
+				maxwidth = w;
+
+			if (func.match(re)) {
+				// highlight
+				var x = parseFloat(rect.attributes.x.value);
+				orig_save(rect, "fill");
+				rect.attributes.fill.value = "rgb(230,0,230)";
+
+				// remember matches
+				if (matches[x] == undefined) {
+					matches[x] = w;
+				} else {
+					if (w > matches[x]) {
+						// overwrite with parent
+						matches[x] = w;
+					}
+				}
+				searching = 1;
+			}
+		}
+		if (!searching)
+			return;
+		var params = get_params();
+		params.s = currentSearchTerm;
+		history.replaceState(null, null, parse_params(params));
+
+		searchbtn.classList.add("show");
+		searchbtn.firstChild.nodeValue = "Reset Search";
+
+		// calculate percent matched, excluding vertical overlap
+		var count = 0;
+		var lastx = -1;
+		var lastw = 0;
+		var keys = Array();
+		for (k in matches) {
+			if (matches.hasOwnProperty(k))
+				keys.push(k);
+		}
+		// sort the matched frames by their x location
+		// ascending, then width descending
+		keys.sort(function(a, b){
+			return a - b;
+		});
+		// Step through frames saving only the biggest bottom-up frames
+		// thanks to the sort order. This relies on the tree property
+		// where children are always smaller than their parents.
+		var fudge = 0.0001;	// JavaScript floating point
+		for (var k in keys) {
+			var x = parseFloat(keys[k]);
+			var w = matches[keys[k]];
+			if (x >= lastx + lastw - fudge) {
+				count += w;
+				lastx = x;
+				lastw = w;
+			}
+		}
+		// display matched percent
+		matchedtxt.classList.remove("hide");
+		var pct = 100 * count / maxwidth;
+		if (pct != 100) pct = pct.toFixed(1)
+		matchedtxt.firstChild.nodeValue = "Matched: " + pct + "%";
+	}
+]]>
+</script>
+<rect x="0.0" y="0" width="1200.0" height="614.0" fill="url(#background)"  />
+<text id="title" x="600.00" y="24" >StagingPerf.eu do_wp_page Profile (2026-12-27T14:50:00.418166)</text>
+<text id="details" x="10.00" y="597" > </text>
+<text id="unzoom" x="10.00" y="24" class="hide">Reset Zoom</text>
+<text id="search" x="1090.00" y="24" >Search</text>
+<text id="ignorecase" x="1174.00" y="24" >ic</text>
+<text id="matched" x="1090.00" y="597" > </text>
+<g id="frames">
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="951.3" y="389" width="13.3" height="15.0" fill="rgb(242,123,31)" rx="2" ry="2" />
+<text  x="954.35" y="399.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="845.3" y="469" width="13.2" height="15.0" fill="rgb(252,41,4)" rx="2" ry="2" />
+<text  x="848.28" y="479.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="1137.0" y="389" width="13.2" height="15.0" fill="rgb(205,161,45)" rx="2" ry="2" />
+<text  x="1139.97" y="399.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="540.3" y="373" width="13.3" height="15.0" fill="rgb(237,81,44)" rx="2" ry="2" />
+<text  x="543.34" y="383.5" ></text>
+</g>
+<g >
+<title>cfree@GLIBC_2.2.5 (1 samples, 1.12%)</title><rect x="155.8" y="501" width="13.3" height="15.0" fill="rgb(216,197,13)" rx="2" ry="2" />
+<text  x="158.84" y="511.5" ></text>
+</g>
+<g >
+<title>SharpYuvGammaToLinear (1 samples, 1.12%)</title><rect x="76.3" y="533" width="13.3" height="15.0" fill="rgb(244,154,6)" rx="2" ry="2" />
+<text  x="79.29" y="543.5" ></text>
+</g>
+<g >
+<title>vcl::font::PhysicalFontCollection::ImplFindFontFamilyBySearchName (1 samples, 1.12%)</title><rect x="182.4" y="517" width="13.2" height="15.0" fill="rgb(231,175,29)" rx="2" ry="2" />
+<text  x="185.36" y="527.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="1044.2" y="405" width="13.2" height="15.0" fill="rgb(241,78,47)" rx="2" ry="2" />
+<text  x="1047.16" y="415.5" ></text>
+</g>
+<g >
+<title>desktop::COKitImpl::setOption (8 samples, 8.99%)</title><rect x="248.7" y="405" width="106.0" height="15.0" fill="rgb(221,210,42)" rx="2" ry="2" />
+<text  x="251.65" y="415.5" >desktop::COK..</text>
+</g>
+<g >
+<title>__libc_start_call_main (7 samples, 7.87%)</title><rect x="513.8" y="501" width="92.8" height="15.0" fill="rgb(228,101,34)" rx="2" ry="2" />
+<text  x="516.82" y="511.5" >__libc_star..</text>
+</g>
+<g >
+<title>_int_malloc (1 samples, 1.12%)</title><rect x="36.5" y="389" width="13.3" height="15.0" fill="rgb(241,123,48)" rx="2" ry="2" />
+<text  x="39.52" y="399.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="248.7" y="229" width="13.2" height="15.0" fill="rgb(209,38,37)" rx="2" ry="2" />
+<text  x="251.65" y="239.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="1097.2" y="485" width="13.2" height="15.0" fill="rgb(235,190,23)" rx="2" ry="2" />
+<text  x="1100.19" y="495.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="1110.4" y="389" width="13.3" height="15.0" fill="rgb(242,211,16)" rx="2" ry="2" />
+<text  x="1113.45" y="399.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="765.7" y="405" width="13.3" height="15.0" fill="rgb(226,83,44)" rx="2" ry="2" />
+<text  x="768.73" y="415.5" ></text>
+</g>
+<g >
+<title>desktop::COKitImpl::runLoop (1 samples, 1.12%)</title><rect x="527.1" y="405" width="13.2" height="15.0" fill="rgb(208,172,18)" rx="2" ry="2" />
+<text  x="530.08" y="415.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="752.5" y="453" width="13.2" height="15.0" fill="rgb(216,69,16)" rx="2" ry="2" />
+<text  x="755.47" y="463.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="487.3" y="341" width="13.3" height="15.0" fill="rgb(252,98,13)" rx="2" ry="2" />
+<text  x="490.30" y="351.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="261.9" y="229" width="13.3" height="15.0" fill="rgb(214,157,33)" rx="2" ry="2" />
+<text  x="264.91" y="239.5" ></text>
+</g>
+<g >
+<title>cfree@GLIBC_2.2.5 (1 samples, 1.12%)</title><rect x="500.6" y="485" width="13.2" height="15.0" fill="rgb(228,26,11)" rx="2" ry="2" />
+<text  x="503.56" y="495.5" ></text>
+</g>
+<g >
+<title>SocketPoll::SocketPoll (2 samples, 2.25%)</title><rect x="222.1" y="469" width="26.6" height="15.0" fill="rgb(252,15,23)" rx="2" ry="2" />
+<text  x="225.13" y="479.5" >S..</text>
+</g>
+<g >
+<title>_start (3 samples, 3.37%)</title><rect x="10.0" y="533" width="39.8" height="15.0" fill="rgb(233,73,39)" rx="2" ry="2" />
+<text  x="13.00" y="543.5" >_st..</text>
+</g>
+<g >
+<title>SfxBaseController::queryDispatches (1 samples, 1.12%)</title><rect x="500.6" y="501" width="13.2" height="15.0" fill="rgb(215,1,29)" rx="2" ry="2" />
+<text  x="503.56" y="511.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="49.8" y="469" width="13.2" height="15.0" fill="rgb(209,62,30)" rx="2" ry="2" />
+<text  x="52.78" y="479.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="1150.2" y="485" width="13.3" height="15.0" fill="rgb(206,111,19)" rx="2" ry="2" />
+<text  x="1153.22" y="495.5" ></text>
+</g>
+<g >
+<title>typelib_typedescriptionreference_assign (1 samples, 1.12%)</title><rect x="885.1" y="533" width="13.2" height="15.0" fill="rgb(244,81,14)" rx="2" ry="2" />
+<text  x="888.06" y="543.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="951.3" y="453" width="13.3" height="15.0" fill="rgb(250,60,0)" rx="2" ry="2" />
+<text  x="954.35" y="463.5" ></text>
+</g>
+<g >
+<title>cfree@GLIBC_2.2.5 (1 samples, 1.12%)</title><rect x="805.5" y="485" width="13.3" height="15.0" fill="rgb(238,112,36)" rx="2" ry="2" />
+<text  x="808.51" y="495.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="580.1" y="325" width="13.3" height="15.0" fill="rgb(227,106,34)" rx="2" ry="2" />
+<text  x="583.11" y="335.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="10.0" y="261" width="13.3" height="15.0" fill="rgb(243,18,14)" rx="2" ry="2" />
+<text  x="13.00" y="271.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="1070.7" y="325" width="13.2" height="15.0" fill="rgb(239,157,28)" rx="2" ry="2" />
+<text  x="1073.67" y="335.5" ></text>
+</g>
+<g >
+<title>malloc (1 samples, 1.12%)</title><rect x="487.3" y="437" width="13.3" height="15.0" fill="rgb(242,218,3)" rx="2" ry="2" />
+<text  x="490.30" y="447.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="248.7" y="181" width="13.2" height="15.0" fill="rgb(209,13,48)" rx="2" ry="2" />
+<text  x="251.65" y="191.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="421.0" y="405" width="13.3" height="15.0" fill="rgb(230,5,47)" rx="2" ry="2" />
+<text  x="424.01" y="415.5" ></text>
+</g>
+<g >
+<title>reInitDictionaryList (1 samples, 1.12%)</title><rect x="593.4" y="405" width="13.2" height="15.0" fill="rgb(250,193,20)" rx="2" ry="2" />
+<text  x="596.37" y="415.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="155.8" y="437" width="13.3" height="15.0" fill="rgb(236,22,10)" rx="2" ry="2" />
+<text  x="158.84" y="447.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="1110.4" y="373" width="13.3" height="15.0" fill="rgb(225,22,25)" rx="2" ry="2" />
+<text  x="1113.45" y="383.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="155.8" y="389" width="13.3" height="15.0" fill="rgb(216,176,48)" rx="2" ry="2" />
+<text  x="158.84" y="399.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="818.8" y="517" width="13.2" height="15.0" fill="rgb(245,178,8)" rx="2" ry="2" />
+<text  x="821.76" y="527.5" ></text>
+</g>
+<g >
+<title>_int_free (1 samples, 1.12%)</title><rect x="182.4" y="469" width="13.2" height="15.0" fill="rgb(247,214,13)" rx="2" ry="2" />
+<text  x="185.36" y="479.5" ></text>
+</g>
+<g >
+<title>FT_Done_Size (1 samples, 1.12%)</title><rect x="248.7" y="293" width="13.2" height="15.0" fill="rgb(207,188,46)" rx="2" ry="2" />
+<text  x="251.65" y="303.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="434.3" y="453" width="13.2" height="15.0" fill="rgb(251,186,44)" rx="2" ry="2" />
+<text  x="437.27" y="463.5" ></text>
+</g>
+<g >
+<title>COOLWSD::setupChildRoot (1 samples, 1.12%)</title><rect x="10.0" y="405" width="13.3" height="15.0" fill="rgb(228,50,51)" rx="2" ry="2" />
+<text  x="13.00" y="415.5" ></text>
+</g>
+<g >
+<title>do_wp_page (3 samples, 3.37%)</title><rect x="102.8" y="405" width="39.8" height="15.0" fill="rgb(210,78,19)" rx="2" ry="2" />
+<text  x="105.81" y="415.5" >do_..</text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="474.0" y="453" width="13.3" height="15.0" fill="rgb(212,117,34)" rx="2" ry="2" />
+<text  x="477.04" y="463.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="89.6" y="469" width="13.2" height="15.0" fill="rgb(246,165,6)" rx="2" ry="2" />
+<text  x="92.55" y="479.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="487.3" y="325" width="13.3" height="15.0" fill="rgb(249,164,7)" rx="2" ry="2" />
+<text  x="490.30" y="335.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (2 samples, 2.25%)</title><rect x="924.8" y="517" width="26.5" height="15.0" fill="rgb(233,135,53)" rx="2" ry="2" />
+<text  x="927.83" y="527.5" >a..</text>
+</g>
+<g >
+<title>void std::__introsort_loop&lt;boost::container::vec_iterator&lt;ImplLayoutRuns::Run*, false&gt;, long, __gnu_cxx::__ops::_Iter_comp_iter&lt;ImplLayoutRuns::Normalize (1 samples, 1.12%)</title><rect x="911.6" y="533" width="13.2" height="15.0" fill="rgb(211,81,18)" rx="2" ry="2" />
+<text  x="914.57" y="543.5" ></text>
+</g>
+<g >
+<title>COOLWSD::setupChildRoot (2 samples, 2.25%)</title><rect x="10.0" y="421" width="26.5" height="15.0" fill="rgb(216,155,35)" rx="2" ry="2" />
+<text  x="13.00" y="431.5" >C..</text>
+</g>
+<g >
+<title>std::__detail::_List_node_base::_M_transfer (1 samples, 1.12%)</title><rect x="911.6" y="517" width="13.2" height="15.0" fill="rgb(209,112,41)" rx="2" ry="2" />
+<text  x="914.57" y="527.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="779.0" y="485" width="13.2" height="15.0" fill="rgb(219,195,38)" rx="2" ry="2" />
+<text  x="781.99" y="495.5" ></text>
+</g>
+<g >
+<title>ChildSession::loKitCallback (1 samples, 1.12%)</title><rect x="1057.4" y="437" width="13.3" height="15.0" fill="rgb(210,160,54)" rx="2" ry="2" />
+<text  x="1060.42" y="447.5" ></text>
+</g>
+<g >
+<title>cfree@GLIBC_2.2.5 (1 samples, 1.12%)</title><rect x="792.2" y="485" width="13.3" height="15.0" fill="rgb(227,112,42)" rx="2" ry="2" />
+<text  x="795.25" y="495.5" ></text>
+</g>
+<g >
+<title>std::_List_base&lt;std::pair&lt;vcl::font::FontSelectPattern, rtl::Reference&lt;LogicalFontInstance&gt; &gt;, std::pmr::polymorphic_allocator&lt;std::pair&lt;vcl::font::FontSelectPattern, rtl::Reference&lt;LogicalFontInstance&gt; &gt; &gt; &gt;::_M_clear (1 samples, 1.12%)</title><rect x="248.7" y="357" width="13.2" height="15.0" fill="rgb(207,183,18)" rx="2" ry="2" />
+<text  x="251.65" y="367.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="659.7" y="453" width="13.2" height="15.0" fill="rgb(239,0,8)" rx="2" ry="2" />
+<text  x="662.66" y="463.5" ></text>
+</g>
+<g >
+<title>vcl::Window::ImplSetClipFlagOverlapWindows (1 samples, 1.12%)</title><rect x="1123.7" y="469" width="13.3" height="15.0" fill="rgb(219,98,23)" rx="2" ry="2" />
+<text  x="1126.71" y="479.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="63.0" y="469" width="13.3" height="15.0" fill="rgb(241,214,26)" rx="2" ry="2" />
+<text  x="66.03" y="479.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="248.7" y="165" width="13.2" height="15.0" fill="rgb(214,118,6)" rx="2" ry="2" />
+<text  x="251.65" y="175.5" ></text>
+</g>
+<g >
+<title>Scheduler::CallbackTaskScheduling (1 samples, 1.12%)</title><rect x="460.8" y="517" width="13.2" height="15.0" fill="rgb(230,39,46)" rx="2" ry="2" />
+<text  x="463.79" y="527.5" ></text>
+</g>
+<g >
+<title>StreamSocket::handlePoll (8 samples, 8.99%)</title><rect x="248.7" y="453" width="106.0" height="15.0" fill="rgb(220,115,52)" rx="2" ry="2" />
+<text  x="251.65" y="463.5" >StreamSocket..</text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="407.8" y="485" width="13.2" height="15.0" fill="rgb(246,5,44)" rx="2" ry="2" />
+<text  x="410.75" y="495.5" ></text>
+</g>
+<g >
+<title>do_wp_page (3 samples, 3.37%)</title><rect x="606.6" y="437" width="39.8" height="15.0" fill="rgb(227,193,43)" rx="2" ry="2" />
+<text  x="609.63" y="447.5" >do_..</text>
+</g>
+<g >
+<title>ImplFontCache::CacheGlyphBoundRect (1 samples, 1.12%)</title><rect x="1044.2" y="517" width="13.2" height="15.0" fill="rgb(242,191,26)" rx="2" ry="2" />
+<text  x="1047.16" y="527.5" ></text>
+</g>
+<g >
+<title>SvpSalInstance::ProcessEvent (1 samples, 1.12%)</title><rect x="527.1" y="261" width="13.2" height="15.0" fill="rgb(225,149,54)" rx="2" ry="2" />
+<text  x="530.08" y="271.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="1137.0" y="373" width="13.2" height="15.0" fill="rgb(207,138,43)" rx="2" ry="2" />
+<text  x="1139.97" y="383.5" ></text>
+</g>
+<g >
+<title>COOLWSD::innerInitialize (3 samples, 3.37%)</title><rect x="10.0" y="437" width="39.8" height="15.0" fill="rgb(246,127,8)" rx="2" ry="2" />
+<text  x="13.00" y="447.5" >COO..</text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="580.1" y="357" width="13.3" height="15.0" fill="rgb(239,26,5)" rx="2" ry="2" />
+<text  x="583.11" y="367.5" ></text>
+</g>
+<g >
+<title>__add_to_environ (1 samples, 1.12%)</title><rect x="540.3" y="437" width="13.3" height="15.0" fill="rgb(231,44,0)" rx="2" ry="2" />
+<text  x="543.34" y="447.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="898.3" y="389" width="13.3" height="15.0" fill="rgb(218,216,27)" rx="2" ry="2" />
+<text  x="901.31" y="399.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="421.0" y="421" width="13.3" height="15.0" fill="rgb(236,66,31)" rx="2" ry="2" />
+<text  x="424.01" y="431.5" ></text>
+</g>
+<g >
+<title>SvpSalInstance::ImplYield (2 samples, 2.25%)</title><rect x="1057.4" y="501" width="26.5" height="15.0" fill="rgb(225,7,3)" rx="2" ry="2" />
+<text  x="1060.42" y="511.5" >S..</text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="646.4" y="405" width="13.3" height="15.0" fill="rgb(250,184,40)" rx="2" ry="2" />
+<text  x="649.40" y="415.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (2 samples, 2.25%)</title><rect x="222.1" y="309" width="26.6" height="15.0" fill="rgb(253,201,40)" rx="2" ry="2" />
+<text  x="225.13" y="319.5" >_..</text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="195.6" y="405" width="13.3" height="15.0" fill="rgb(232,99,49)" rx="2" ry="2" />
+<text  x="198.62" y="415.5" ></text>
+</g>
+<g >
+<title>utl::TempFileFastService::~TempFileFastService (1 samples, 1.12%)</title><rect x="1017.6" y="517" width="13.3" height="15.0" fill="rgb(216,107,43)" rx="2" ry="2" />
+<text  x="1020.64" y="527.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="779.0" y="421" width="13.2" height="15.0" fill="rgb(229,29,1)" rx="2" ry="2" />
+<text  x="781.99" y="431.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="911.6" y="485" width="13.2" height="15.0" fill="rgb(207,55,41)" rx="2" ry="2" />
+<text  x="914.57" y="495.5" ></text>
+</g>
+<g >
+<title>_int_free (1 samples, 1.12%)</title><rect x="765.7" y="501" width="13.3" height="15.0" fill="rgb(224,115,26)" rx="2" ry="2" />
+<text  x="768.73" y="511.5" ></text>
+</g>
+<g >
+<title>o3tl::lru_map&lt;rtl::OUString, rtl::OUString, std::hash&lt;rtl::OUString&gt;, std::equal_to&lt;rtl::OUString&gt;, void&gt;::insert (1 samples, 1.12%)</title><rect x="898.3" y="501" width="13.3" height="15.0" fill="rgb(219,163,0)" rx="2" ry="2" />
+<text  x="901.31" y="511.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="659.7" y="421" width="13.2" height="15.0" fill="rgb(220,151,32)" rx="2" ry="2" />
+<text  x="662.66" y="431.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (3 samples, 3.37%)</title><rect x="301.7" y="229" width="39.8" height="15.0" fill="rgb(254,125,34)" rx="2" ry="2" />
+<text  x="304.69" y="239.5" >__h..</text>
+</g>
+<g >
+<title>vcl::Window::ImplSetClipFlagOverlapWindows (1 samples, 1.12%)</title><rect x="1123.7" y="501" width="13.3" height="15.0" fill="rgb(234,15,2)" rx="2" ry="2" />
+<text  x="1126.71" y="511.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="434.3" y="437" width="13.2" height="15.0" fill="rgb(247,130,2)" rx="2" ry="2" />
+<text  x="437.27" y="447.5" ></text>
+</g>
+<g >
+<title>com::sun::star::beans::cppu_detail_getUnoType (3 samples, 3.37%)</title><rect x="606.6" y="533" width="39.8" height="15.0" fill="rgb(238,14,9)" rx="2" ry="2" />
+<text  x="609.63" y="543.5" >com..</text>
+</g>
+<g >
+<title>COOLWSD::testMountingNSInFork (1 samples, 1.12%)</title><rect x="10.0" y="389" width="13.3" height="15.0" fill="rgb(223,165,23)" rx="2" ry="2" />
+<text  x="13.00" y="399.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="36.5" y="293" width="13.3" height="15.0" fill="rgb(231,172,18)" rx="2" ry="2" />
+<text  x="39.52" y="303.5" ></text>
+</g>
+<g >
+<title>SfxClipboardChangeListener::~SfxClipboardChangeListener (1 samples, 1.12%)</title><rect x="527.1" y="213" width="13.2" height="15.0" fill="rgb(210,147,16)" rx="2" ry="2" />
+<text  x="530.08" y="223.5" ></text>
+</g>
+<g >
+<title>OutputDevice::ImplClearAllFontData (8 samples, 8.99%)</title><rect x="248.7" y="389" width="106.0" height="15.0" fill="rgb(210,67,4)" rx="2" ry="2" />
+<text  x="251.65" y="399.5" >OutputDevice..</text>
+</g>
+<g >
+<title>_nss_compat_getpwuid_r (1 samples, 1.12%)</title><rect x="580.1" y="373" width="13.3" height="15.0" fill="rgb(248,29,54)" rx="2" ry="2" />
+<text  x="583.11" y="383.5" ></text>
+</g>
+<g >
+<title>__memset_avx2_unaligned_erms (1 samples, 1.12%)</title><rect x="1004.4" y="469" width="13.2" height="15.0" fill="rgb(225,225,0)" rx="2" ry="2" />
+<text  x="1007.38" y="479.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="527.1" y="53" width="13.2" height="15.0" fill="rgb(234,223,33)" rx="2" ry="2" />
+<text  x="530.08" y="63.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="275.2" y="213" width="13.2" height="15.0" fill="rgb(213,40,16)" rx="2" ry="2" />
+<text  x="278.17" y="223.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (2 samples, 2.25%)</title><rect x="553.6" y="213" width="26.5" height="15.0" fill="rgb(243,104,40)" rx="2" ry="2" />
+<text  x="556.60" y="223.5" >_..</text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="712.7" y="421" width="13.3" height="15.0" fill="rgb(248,89,23)" rx="2" ry="2" />
+<text  x="715.70" y="431.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="1044.2" y="453" width="13.2" height="15.0" fill="rgb(240,69,10)" rx="2" ry="2" />
+<text  x="1047.16" y="463.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (2 samples, 2.25%)</title><rect x="553.6" y="245" width="26.5" height="15.0" fill="rgb(252,195,46)" rx="2" ry="2" />
+<text  x="556.60" y="255.5" >d..</text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="10.0" y="245" width="13.3" height="15.0" fill="rgb(211,219,47)" rx="2" ry="2" />
+<text  x="13.00" y="255.5" ></text>
+</g>
+<g >
+<title>osl_getFileStatus (1 samples, 1.12%)</title><rect x="487.3" y="485" width="13.3" height="15.0" fill="rgb(219,139,9)" rx="2" ry="2" />
+<text  x="490.30" y="495.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="1004.4" y="421" width="13.2" height="15.0" fill="rgb(220,224,40)" rx="2" ry="2" />
+<text  x="1007.38" y="431.5" ></text>
+</g>
+<g >
+<title>_int_malloc (1 samples, 1.12%)</title><rect x="1017.6" y="405" width="13.3" height="15.0" fill="rgb(207,216,19)" rx="2" ry="2" />
+<text  x="1020.64" y="415.5" ></text>
+</g>
+<g >
+<title>cokit_hook_2 (4 samples, 4.49%)</title><rect x="553.6" y="437" width="53.0" height="15.0" fill="rgb(213,197,21)" rx="2" ry="2" />
+<text  x="556.60" y="447.5" >cokit..</text>
+</g>
+<g >
+<title>ChildSession::_handleInput (1 samples, 1.12%)</title><rect x="1110.4" y="501" width="13.3" height="15.0" fill="rgb(242,140,7)" rx="2" ry="2" />
+<text  x="1113.45" y="511.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="726.0" y="485" width="13.2" height="15.0" fill="rgb(252,69,46)" rx="2" ry="2" />
+<text  x="728.96" y="495.5" ></text>
+</g>
+<g >
+<title>main (3 samples, 3.37%)</title><rect x="10.0" y="485" width="39.8" height="15.0" fill="rgb(225,91,22)" rx="2" ry="2" />
+<text  x="13.00" y="495.5" >main</text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="792.2" y="405" width="13.3" height="15.0" fill="rgb(249,119,15)" rx="2" ry="2" />
+<text  x="795.25" y="415.5" ></text>
+</g>
+<g >
+<title>__libc_start_call_main (11 samples, 12.36%)</title><rect x="222.1" y="501" width="145.9" height="15.0" fill="rgb(236,8,39)" rx="2" ry="2" />
+<text  x="225.13" y="511.5" >__libc_start_call_..</text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="1176.7" y="517" width="13.3" height="15.0" fill="rgb(231,43,32)" rx="2" ry="2" />
+<text  x="1179.74" y="527.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="460.8" y="453" width="13.2" height="15.0" fill="rgb(247,228,17)" rx="2" ry="2" />
+<text  x="463.79" y="463.5" ></text>
+</g>
+<g >
+<title>_int_free (1 samples, 1.12%)</title><rect x="500.6" y="469" width="13.2" height="15.0" fill="rgb(236,23,46)" rx="2" ry="2" />
+<text  x="503.56" y="479.5" ></text>
+</g>
+<g >
+<title>FreetypeFontInstance::~FreetypeFontInstance (1 samples, 1.12%)</title><rect x="275.2" y="293" width="13.2" height="15.0" fill="rgb(237,205,9)" rx="2" ry="2" />
+<text  x="278.17" y="303.5" ></text>
+</g>
+<g >
+<title>[libmergedlo.so] (4 samples, 4.49%)</title><rect x="89.6" y="533" width="53.0" height="15.0" fill="rgb(246,40,53)" rx="2" ry="2" />
+<text  x="92.55" y="543.5" >[libm..</text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="726.0" y="437" width="13.2" height="15.0" fill="rgb(221,182,54)" rx="2" ry="2" />
+<text  x="728.96" y="447.5" ></text>
+</g>
+<g >
+<title>sd::DrawController::~DrawController (1 samples, 1.12%)</title><rect x="527.1" y="197" width="13.2" height="15.0" fill="rgb(227,19,34)" rx="2" ry="2" />
+<text  x="530.08" y="207.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="779.0" y="405" width="13.2" height="15.0" fill="rgb(222,213,19)" rx="2" ry="2" />
+<text  x="781.99" y="415.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (2 samples, 2.25%)</title><rect x="222.1" y="373" width="26.6" height="15.0" fill="rgb(243,122,1)" rx="2" ry="2" />
+<text  x="225.13" y="383.5" >a..</text>
+</g>
+<g >
+<title>void comphelper::OPropertyImplHelper&lt;comphelper::WeakComponentImplHelper&lt;com::sun::star::lang::XServiceInfo, com::sun::star::lang::XInitialization, com::sun::star::util::XChangesListener, com::sun::star::util::XPathSettings&gt;&gt;::callNoBroadcast&lt;comphelper::OPropertyImplHelper&lt;comphelper::WeakComponentImplHelper&lt;com::sun::star::lang::XServiceInfo, com::sun::star::lang::XInitialization, com::sun::star::util::XChangesListener, com::sun::star::util::XPathSettings&gt;&gt;::setFastPropertyValueImpl (2 samples, 2.25%)</title><rect x="553.6" y="357" width="26.5" height="15.0" fill="rgb(229,135,7)" rx="2" ry="2" />
+<text  x="556.60" y="367.5" >v..</text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="1057.4" y="293" width="13.3" height="15.0" fill="rgb(248,9,54)" rx="2" ry="2" />
+<text  x="1060.42" y="303.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="805.5" y="453" width="13.3" height="15.0" fill="rgb(246,51,8)" rx="2" ry="2" />
+<text  x="808.51" y="463.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (3 samples, 3.37%)</title><rect x="368.0" y="405" width="39.8" height="15.0" fill="rgb(212,14,3)" rx="2" ry="2" />
+<text  x="370.98" y="415.5" >__h..</text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="500.6" y="405" width="13.2" height="15.0" fill="rgb(207,154,41)" rx="2" ry="2" />
+<text  x="503.56" y="415.5" ></text>
+</g>
+<g >
+<title>SocketPoll::poll (8 samples, 8.99%)</title><rect x="248.7" y="469" width="106.0" height="15.0" fill="rgb(216,202,21)" rx="2" ry="2" />
+<text  x="251.65" y="479.5" >SocketPoll::..</text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="765.7" y="437" width="13.3" height="15.0" fill="rgb(228,14,51)" rx="2" ry="2" />
+<text  x="768.73" y="447.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="76.3" y="485" width="13.3" height="15.0" fill="rgb(211,34,47)" rx="2" ry="2" />
+<text  x="79.29" y="495.5" ></text>
+</g>
+<g >
+<title>configmgr::Access::commitChildChanges (1 samples, 1.12%)</title><rect x="712.7" y="517" width="13.3" height="15.0" fill="rgb(251,156,10)" rx="2" ry="2" />
+<text  x="715.70" y="527.5" ></text>
+</g>
+<g >
+<title>forkit_main (11 samples, 12.36%)</title><rect x="222.1" y="485" width="145.9" height="15.0" fill="rgb(224,43,18)" rx="2" ry="2" />
+<text  x="225.13" y="495.5" >forkit_main</text>
+</g>
+<g >
+<title>sd::framework::ModuleController::~ModuleController (1 samples, 1.12%)</title><rect x="527.1" y="165" width="13.2" height="15.0" fill="rgb(225,191,11)" rx="2" ry="2" />
+<text  x="530.08" y="175.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="195.6" y="421" width="13.3" height="15.0" fill="rgb(207,149,16)" rx="2" ry="2" />
+<text  x="198.62" y="431.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="155.8" y="421" width="13.3" height="15.0" fill="rgb(229,71,12)" rx="2" ry="2" />
+<text  x="158.84" y="431.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="1097.2" y="501" width="13.2" height="15.0" fill="rgb(240,223,29)" rx="2" ry="2" />
+<text  x="1100.19" y="511.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="288.4" y="261" width="13.3" height="15.0" fill="rgb(248,46,23)" rx="2" ry="2" />
+<text  x="291.43" y="271.5" ></text>
+</g>
+<g >
+<title>cfree@GLIBC_2.2.5 (1 samples, 1.12%)</title><rect x="63.0" y="501" width="13.3" height="15.0" fill="rgb(228,143,26)" rx="2" ry="2" />
+<text  x="66.03" y="511.5" ></text>
+</g>
+<g >
+<title>memset (2 samples, 2.25%)</title><rect x="222.1" y="389" width="26.6" height="15.0" fill="rgb(248,144,6)" rx="2" ry="2" />
+<text  x="225.13" y="399.5" >m..</text>
+</g>
+<g >
+<title>utl::Bootstrap::Impl::initUserInstallationData (1 samples, 1.12%)</title><rect x="898.3" y="533" width="13.3" height="15.0" fill="rgb(210,200,1)" rx="2" ry="2" />
+<text  x="901.31" y="543.5" ></text>
+</g>
+<g >
+<title>vcl::Window::ImplSetClipFlagOverlapWindows (1 samples, 1.12%)</title><rect x="1123.7" y="485" width="13.3" height="15.0" fill="rgb(234,221,36)" rx="2" ry="2" />
+<text  x="1126.71" y="495.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="23.3" y="245" width="13.2" height="15.0" fill="rgb(253,7,1)" rx="2" ry="2" />
+<text  x="26.26" y="255.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="792.2" y="389" width="13.3" height="15.0" fill="rgb(207,203,44)" rx="2" ry="2" />
+<text  x="795.25" y="399.5" ></text>
+</g>
+<g >
+<title>hb_face_destroy (1 samples, 1.12%)</title><rect x="1137.0" y="501" width="13.2" height="15.0" fill="rgb(229,100,35)" rx="2" ry="2" />
+<text  x="1139.97" y="511.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="951.3" y="437" width="13.3" height="15.0" fill="rgb(219,73,7)" rx="2" ry="2" />
+<text  x="954.35" y="447.5" ></text>
+</g>
+<g >
+<title>_int_free (1 samples, 1.12%)</title><rect x="155.8" y="485" width="13.3" height="15.0" fill="rgb(236,165,4)" rx="2" ry="2" />
+<text  x="158.84" y="495.5" ></text>
+</g>
+<g >
+<title>std::_Function_handler&lt;void  (5 samples, 5.62%)</title><rect x="540.3" y="469" width="66.3" height="15.0" fill="rgb(231,71,51)" rx="2" ry="2" />
+<text  x="543.34" y="479.5" >std::_F..</text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="898.3" y="421" width="13.3" height="15.0" fill="rgb(221,81,33)" rx="2" ry="2" />
+<text  x="901.31" y="431.5" ></text>
+</g>
+<g >
+<title>ChildSession::saveDocumentBackground (1 samples, 1.12%)</title><rect x="1110.4" y="485" width="13.3" height="15.0" fill="rgb(221,219,37)" rx="2" ry="2" />
+<text  x="1113.45" y="495.5" ></text>
+</g>
+<g >
+<title>sd::DrawController::~DrawController (1 samples, 1.12%)</title><rect x="527.1" y="181" width="13.2" height="15.0" fill="rgb(222,152,24)" rx="2" ry="2" />
+<text  x="530.08" y="191.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="63.0" y="389" width="13.3" height="15.0" fill="rgb(207,132,41)" rx="2" ry="2" />
+<text  x="66.03" y="399.5" ></text>
+</g>
+<g >
+<title>void rtl::str::newReplaceStrAt&lt;_rtl_uString, char16_t&gt; (1 samples, 1.12%)</title><rect x="646.4" y="517" width="13.3" height="15.0" fill="rgb(218,126,43)" rx="2" ry="2" />
+<text  x="649.40" y="527.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="659.7" y="469" width="13.2" height="15.0" fill="rgb(229,141,9)" rx="2" ry="2" />
+<text  x="662.66" y="479.5" ></text>
+</g>
+<g >
+<title>do_wp_page (2 samples, 2.25%)</title><rect x="858.5" y="437" width="26.6" height="15.0" fill="rgb(218,74,31)" rx="2" ry="2" />
+<text  x="861.54" y="447.5" >d..</text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="1163.5" y="421" width="13.2" height="15.0" fill="rgb(215,209,3)" rx="2" ry="2" />
+<text  x="1166.48" y="431.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="527.1" y="37" width="13.2" height="15.0" fill="rgb(252,79,38)" rx="2" ry="2" />
+<text  x="530.08" y="47.5" ></text>
+</g>
+<g >
+<title>vcl::font::PhysicalFontCollection::ImplFindFontFamilyOfDefaultFont (3 samples, 3.37%)</title><rect x="368.0" y="517" width="39.8" height="15.0" fill="rgb(214,118,41)" rx="2" ry="2" />
+<text  x="370.98" y="527.5" >vcl..</text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="354.7" y="389" width="13.3" height="15.0" fill="rgb(214,105,43)" rx="2" ry="2" />
+<text  x="357.72" y="399.5" ></text>
+</g>
+<g >
+<title>OutputDevice::ImplClearFontData (3 samples, 3.37%)</title><rect x="261.9" y="357" width="39.8" height="15.0" fill="rgb(245,48,51)" rx="2" ry="2" />
+<text  x="264.91" y="367.5" >Out..</text>
+</g>
+<g >
+<title>cfree@GLIBC_2.2.5 (1 samples, 1.12%)</title><rect x="421.0" y="501" width="13.3" height="15.0" fill="rgb(218,54,10)" rx="2" ry="2" />
+<text  x="424.01" y="511.5" ></text>
+</g>
+<g >
+<title>rtl_bootstrap_args_open (1 samples, 1.12%)</title><rect x="898.3" y="517" width="13.3" height="15.0" fill="rgb(219,12,13)" rx="2" ry="2" />
+<text  x="901.31" y="527.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (2 samples, 2.25%)</title><rect x="924.8" y="469" width="26.5" height="15.0" fill="rgb(236,221,19)" rx="2" ry="2" />
+<text  x="927.83" y="479.5" >h..</text>
+</g>
+<g >
+<title>hb_shape_plan_destroy (1 samples, 1.12%)</title><rect x="1137.0" y="485" width="13.2" height="15.0" fill="rgb(229,187,54)" rx="2" ry="2" />
+<text  x="1139.97" y="495.5" ></text>
+</g>
+<g >
+<title>vcl::font::PhysicalFontCollection::~PhysicalFontCollection (1 samples, 1.12%)</title><rect x="195.6" y="517" width="13.3" height="15.0" fill="rgb(239,52,9)" rx="2" ry="2" />
+<text  x="198.62" y="527.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="195.6" y="373" width="13.3" height="15.0" fill="rgb(208,187,39)" rx="2" ry="2" />
+<text  x="198.62" y="383.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="354.7" y="373" width="13.3" height="15.0" fill="rgb(217,97,31)" rx="2" ry="2" />
+<text  x="357.72" y="383.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="182.4" y="453" width="13.2" height="15.0" fill="rgb(216,145,6)" rx="2" ry="2" />
+<text  x="185.36" y="463.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="752.5" y="469" width="13.2" height="15.0" fill="rgb(227,85,28)" rx="2" ry="2" />
+<text  x="755.47" y="479.5" ></text>
+</g>
+<g >
+<title>FT_List_Remove (1 samples, 1.12%)</title><rect x="275.2" y="245" width="13.2" height="15.0" fill="rgb(209,61,36)" rx="2" ry="2" />
+<text  x="278.17" y="255.5" ></text>
+</g>
+<g >
+<title>std::_Hashtable&lt;rtl::OUString, std::pair&lt;rtl::OUString const, std::unique_ptr&lt;vcl::font::PhysicalFontFamily, std::default_delete&lt;vcl::font::PhysicalFontFamily&gt; &gt; &gt;, std::allocator&lt;std::pair&lt;rtl::OUString const, std::unique_ptr&lt;vcl::font::PhysicalFontFamily, std::default_delete&lt;vcl::font::PhysicalFontFamily&gt; &gt; &gt; &gt;, std::__detail::_Select1st, std::equal_to&lt;rtl::OUString&gt;, std::hash&lt;rtl::OUString&gt;, std::__detail::_Mod_range_hashing, std::__detail::_Default_ranged_hash, std::__detail::_Prime_rehash_policy, std::__detail::_Hashtable_traits&lt;true, false, true&gt; &gt;::clear (1 samples, 1.12%)</title><rect x="195.6" y="501" width="13.3" height="15.0" fill="rgb(250,67,4)" rx="2" ry="2" />
+<text  x="198.62" y="511.5" ></text>
+</g>
+<g >
+<title>std::__detail::_List_node_base::_M_hook (1 samples, 1.12%)</title><rect x="898.3" y="485" width="13.3" height="15.0" fill="rgb(226,211,4)" rx="2" ry="2" />
+<text  x="901.31" y="495.5" ></text>
+</g>
+<g >
+<title>vcl::font::PhysicalFontFamily::UpdateCloneFontList (1 samples, 1.12%)</title><rect x="1176.7" y="533" width="13.3" height="15.0" fill="rgb(254,49,40)" rx="2" ry="2" />
+<text  x="1179.74" y="543.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="1137.0" y="325" width="13.2" height="15.0" fill="rgb(228,130,7)" rx="2" ry="2" />
+<text  x="1139.97" y="335.5" ></text>
+</g>
+<g >
+<title>FreetypeFontInstance::~FreetypeFontInstance (1 samples, 1.12%)</title><rect x="248.7" y="341" width="13.2" height="15.0" fill="rgb(210,165,33)" rx="2" ry="2" />
+<text  x="251.65" y="351.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="845.3" y="405" width="13.2" height="15.0" fill="rgb(235,106,52)" rx="2" ry="2" />
+<text  x="848.28" y="415.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="765.7" y="453" width="13.3" height="15.0" fill="rgb(211,78,0)" rx="2" ry="2" />
+<text  x="768.73" y="463.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (3 samples, 3.37%)</title><rect x="102.8" y="453" width="39.8" height="15.0" fill="rgb(219,41,31)" rx="2" ry="2" />
+<text  x="105.81" y="463.5" >do_..</text>
+</g>
+<g >
+<title>lo_initialize (4 samples, 4.49%)</title><rect x="553.6" y="421" width="53.0" height="15.0" fill="rgb(230,72,25)" rx="2" ry="2" />
+<text  x="556.60" y="431.5" >lo_in..</text>
+</g>
+<g >
+<title>SvtLanguageTable::HasLanguageType (1 samples, 1.12%)</title><rect x="513.8" y="373" width="13.3" height="15.0" fill="rgb(237,105,28)" rx="2" ry="2" />
+<text  x="516.82" y="383.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="23.3" y="277" width="13.2" height="15.0" fill="rgb(242,156,5)" rx="2" ry="2" />
+<text  x="26.26" y="287.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (2 samples, 2.25%)</title><rect x="222.1" y="357" width="26.6" height="15.0" fill="rgb(222,212,8)" rx="2" ry="2" />
+<text  x="225.13" y="367.5" >e..</text>
+</g>
+<g >
+<title>__memset_avx2_unaligned_erms (1 samples, 1.12%)</title><rect x="527.1" y="133" width="13.2" height="15.0" fill="rgb(227,10,24)" rx="2" ry="2" />
+<text  x="530.08" y="143.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="1004.4" y="405" width="13.2" height="15.0" fill="rgb(236,225,48)" rx="2" ry="2" />
+<text  x="1007.38" y="415.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="832.0" y="437" width="13.3" height="15.0" fill="rgb(215,149,16)" rx="2" ry="2" />
+<text  x="835.02" y="447.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="10.0" y="277" width="13.3" height="15.0" fill="rgb(243,134,4)" rx="2" ry="2" />
+<text  x="13.00" y="287.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="580.1" y="309" width="13.3" height="15.0" fill="rgb(214,224,48)" rx="2" ry="2" />
+<text  x="583.11" y="319.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="805.5" y="437" width="13.3" height="15.0" fill="rgb(230,126,40)" rx="2" ry="2" />
+<text  x="808.51" y="447.5" ></text>
+</g>
+<g >
+<title>std::_Function_handler&lt;void  (2 samples, 2.25%)</title><rect x="513.8" y="453" width="26.5" height="15.0" fill="rgb(217,213,11)" rx="2" ry="2" />
+<text  x="516.82" y="463.5" >s..</text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="10.0" y="229" width="13.3" height="15.0" fill="rgb(207,112,37)" rx="2" ry="2" />
+<text  x="13.00" y="239.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (2 samples, 2.25%)</title><rect x="977.9" y="389" width="26.5" height="15.0" fill="rgb(214,121,49)" rx="2" ry="2" />
+<text  x="980.87" y="399.5" >h..</text>
+</g>
+<g >
+<title>handle_mm_fault (2 samples, 2.25%)</title><rect x="858.5" y="469" width="26.6" height="15.0" fill="rgb(205,178,20)" rx="2" ry="2" />
+<text  x="861.54" y="479.5" >h..</text>
+</g>
+<g >
+<title>__handle_mm_fault (3 samples, 3.37%)</title><rect x="606.6" y="453" width="39.8" height="15.0" fill="rgb(235,110,33)" rx="2" ry="2" />
+<text  x="609.63" y="463.5" >__h..</text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="76.3" y="405" width="13.3" height="15.0" fill="rgb(225,76,36)" rx="2" ry="2" />
+<text  x="79.29" y="415.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="500.6" y="421" width="13.2" height="15.0" fill="rgb(213,130,52)" rx="2" ry="2" />
+<text  x="503.56" y="431.5" ></text>
+</g>
+<g >
+<title>cairo_surface_create_similar (2 samples, 2.25%)</title><rect x="977.9" y="501" width="26.5" height="15.0" fill="rgb(233,217,1)" rx="2" ry="2" />
+<text  x="980.87" y="511.5" >c..</text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="89.6" y="485" width="13.2" height="15.0" fill="rgb(232,228,3)" rx="2" ry="2" />
+<text  x="92.55" y="495.5" ></text>
+</g>
+<g >
+<title>rtl_uString_new_WithLength (1 samples, 1.12%)</title><rect x="487.3" y="453" width="13.3" height="15.0" fill="rgb(238,88,49)" rx="2" ry="2" />
+<text  x="490.30" y="463.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="1150.2" y="501" width="13.3" height="15.0" fill="rgb(225,188,23)" rx="2" ry="2" />
+<text  x="1153.22" y="511.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="752.5" y="485" width="13.2" height="15.0" fill="rgb(230,47,43)" rx="2" ry="2" />
+<text  x="755.47" y="495.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="911.6" y="453" width="13.2" height="15.0" fill="rgb(254,141,23)" rx="2" ry="2" />
+<text  x="914.57" y="463.5" ></text>
+</g>
+<g >
+<title>_int_free_create_chunk (1 samples, 1.12%)</title><rect x="434.3" y="469" width="13.2" height="15.0" fill="rgb(206,176,1)" rx="2" ry="2" />
+<text  x="437.27" y="479.5" ></text>
+</g>
+<g >
+<title>__tsearch (1 samples, 1.12%)</title><rect x="23.3" y="373" width="13.2" height="15.0" fill="rgb(226,49,23)" rx="2" ry="2" />
+<text  x="26.26" y="383.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (2 samples, 2.25%)</title><rect x="553.6" y="277" width="26.5" height="15.0" fill="rgb(220,33,26)" rx="2" ry="2" />
+<text  x="556.60" y="287.5" >a..</text>
+</g>
+<g >
+<title>ft_trig_pseudo_polarize (1 samples, 1.12%)</title><rect x="407.8" y="533" width="13.2" height="15.0" fill="rgb(207,57,23)" rx="2" ry="2" />
+<text  x="410.75" y="543.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="261.9" y="181" width="13.3" height="15.0" fill="rgb(241,167,32)" rx="2" ry="2" />
+<text  x="264.91" y="191.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="182.4" y="421" width="13.2" height="15.0" fill="rgb(238,51,1)" rx="2" ry="2" />
+<text  x="185.36" y="431.5" ></text>
+</g>
+<g >
+<title>comphelper::ConfigurationHelper::flush (2 samples, 2.25%)</title><rect x="553.6" y="341" width="26.5" height="15.0" fill="rgb(217,50,47)" rx="2" ry="2" />
+<text  x="556.60" y="351.5" >c..</text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="513.8" y="293" width="13.3" height="15.0" fill="rgb(234,97,46)" rx="2" ry="2" />
+<text  x="516.82" y="303.5" ></text>
+</g>
+<g >
+<title>hb_aat_map_builder_t::add_feature (1 samples, 1.12%)</title><rect x="752.5" y="533" width="13.2" height="15.0" fill="rgb(230,70,20)" rx="2" ry="2" />
+<text  x="755.47" y="543.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="288.4" y="341" width="13.3" height="15.0" fill="rgb(240,221,3)" rx="2" ry="2" />
+<text  x="291.43" y="351.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (3 samples, 3.37%)</title><rect x="606.6" y="469" width="39.8" height="15.0" fill="rgb(227,131,8)" rx="2" ry="2" />
+<text  x="609.63" y="479.5" >han..</text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="540.3" y="341" width="13.3" height="15.0" fill="rgb(208,2,34)" rx="2" ry="2" />
+<text  x="543.34" y="351.5" ></text>
+</g>
+<g >
+<title>malloc (1 samples, 1.12%)</title><rect x="36.5" y="405" width="13.3" height="15.0" fill="rgb(249,78,16)" rx="2" ry="2" />
+<text  x="39.52" y="415.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="155.8" y="357" width="13.3" height="15.0" fill="rgb(247,212,49)" rx="2" ry="2" />
+<text  x="158.84" y="367.5" ></text>
+</g>
+<g >
+<title>_int_free (1 samples, 1.12%)</title><rect x="792.2" y="469" width="13.3" height="15.0" fill="rgb(249,179,12)" rx="2" ry="2" />
+<text  x="795.25" y="479.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="832.0" y="517" width="13.3" height="15.0" fill="rgb(245,99,13)" rx="2" ry="2" />
+<text  x="835.02" y="527.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (2 samples, 2.25%)</title><rect x="553.6" y="261" width="26.5" height="15.0" fill="rgb(219,202,52)" rx="2" ry="2" />
+<text  x="556.60" y="271.5" >e..</text>
+</g>
+<g >
+<title>exc_page_fault (3 samples, 3.37%)</title><rect x="102.8" y="469" width="39.8" height="15.0" fill="rgb(206,156,33)" rx="2" ry="2" />
+<text  x="105.81" y="479.5" >exc..</text>
+</g>
+<g >
+<title>std::_List_base&lt;std::pair&lt;vcl::font::FontSelectPattern, rtl::Reference&lt;LogicalFontInstance&gt; &gt;, std::pmr::polymorphic_allocator&lt;std::pair&lt;vcl::font::FontSelectPattern, rtl::Reference&lt;LogicalFontInstance&gt; &gt; &gt; &gt;::_M_clear (1 samples, 1.12%)</title><rect x="275.2" y="325" width="13.2" height="15.0" fill="rgb(209,162,2)" rx="2" ry="2" />
+<text  x="278.17" y="335.5" ></text>
+</g>
+<g >
+<title>SdMasterPagesAccess::SdMasterPagesAccess (1 samples, 1.12%)</title><rect x="964.6" y="533" width="13.3" height="15.0" fill="rgb(240,192,45)" rx="2" ry="2" />
+<text  x="967.61" y="543.5" ></text>
+</g>
+<g >
+<title>SvpSalInstance::StopTimer (1 samples, 1.12%)</title><rect x="460.8" y="533" width="13.2" height="15.0" fill="rgb(210,229,48)" rx="2" ry="2" />
+<text  x="463.79" y="543.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="447.5" y="517" width="13.3" height="15.0" fill="rgb(254,216,43)" rx="2" ry="2" />
+<text  x="450.53" y="527.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="779.0" y="453" width="13.2" height="15.0" fill="rgb(217,38,13)" rx="2" ry="2" />
+<text  x="781.99" y="463.5" ></text>
+</g>
+<g >
+<title>OutputDevice::ImplUpdateFontDataForAllFrames (7 samples, 7.87%)</title><rect x="261.9" y="373" width="92.8" height="15.0" fill="rgb(213,69,6)" rx="2" ry="2" />
+<text  x="264.91" y="383.5" >OutputDevic..</text>
+</g>
+<g >
+<title>DicList::CreateDicList (1 samples, 1.12%)</title><rect x="593.4" y="373" width="13.2" height="15.0" fill="rgb(246,80,45)" rx="2" ry="2" />
+<text  x="596.37" y="383.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="1150.2" y="453" width="13.3" height="15.0" fill="rgb(244,198,50)" rx="2" ry="2" />
+<text  x="1153.22" y="463.5" ></text>
+</g>
+<g >
+<title>ChildSession::sendTextFrame (1 samples, 1.12%)</title><rect x="1057.4" y="421" width="13.3" height="15.0" fill="rgb(228,15,14)" rx="2" ry="2" />
+<text  x="1060.42" y="431.5" ></text>
+</g>
+<g >
+<title>desktop::Desktop::Main (1 samples, 1.12%)</title><rect x="527.1" y="357" width="13.2" height="15.0" fill="rgb(244,172,40)" rx="2" ry="2" />
+<text  x="530.08" y="367.5" ></text>
+</g>
+<g >
+<title>_int_malloc (1 samples, 1.12%)</title><rect x="646.4" y="485" width="13.3" height="15.0" fill="rgb(240,211,46)" rx="2" ry="2" />
+<text  x="649.40" y="495.5" ></text>
+</g>
+<g >
+<title>cfree@GLIBC_2.2.5 (3 samples, 3.37%)</title><rect x="102.8" y="517" width="39.8" height="15.0" fill="rgb(217,152,52)" rx="2" ry="2" />
+<text  x="105.81" y="527.5" >cfr..</text>
+</g>
+<g >
+<title>exc_page_fault (3 samples, 3.37%)</title><rect x="301.7" y="277" width="39.8" height="15.0" fill="rgb(252,122,10)" rx="2" ry="2" />
+<text  x="304.69" y="287.5" >exc..</text>
+</g>
+<g >
+<title>_int_free (1 samples, 1.12%)</title><rect x="1137.0" y="437" width="13.2" height="15.0" fill="rgb(222,31,42)" rx="2" ry="2" />
+<text  x="1139.97" y="447.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="421.0" y="453" width="13.3" height="15.0" fill="rgb(247,151,7)" rx="2" ry="2" />
+<text  x="424.01" y="463.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="659.7" y="485" width="13.2" height="15.0" fill="rgb(242,168,3)" rx="2" ry="2" />
+<text  x="662.66" y="495.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="500.6" y="453" width="13.2" height="15.0" fill="rgb(207,122,19)" rx="2" ry="2" />
+<text  x="503.56" y="463.5" ></text>
+</g>
+<g >
+<title>com::sun::star::beans::detail::thePropertyType::operator (1 samples, 1.12%)</title><rect x="646.4" y="533" width="13.3" height="15.0" fill="rgb(213,68,19)" rx="2" ry="2" />
+<text  x="649.40" y="543.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="407.8" y="453" width="13.2" height="15.0" fill="rgb(229,109,32)" rx="2" ry="2" />
+<text  x="410.75" y="463.5" ></text>
+</g>
+<g >
+<title>cpo::uno::cppu_detail_getUnoType (1 samples, 1.12%)</title><rect x="1150.2" y="533" width="13.3" height="15.0" fill="rgb(243,217,47)" rx="2" ry="2" />
+<text  x="1153.22" y="543.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="845.3" y="421" width="13.2" height="15.0" fill="rgb(229,119,12)" rx="2" ry="2" />
+<text  x="848.28" y="431.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="646.4" y="437" width="13.3" height="15.0" fill="rgb(245,133,13)" rx="2" ry="2" />
+<text  x="649.40" y="447.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="779.0" y="437" width="13.2" height="15.0" fill="rgb(239,177,49)" rx="2" ry="2" />
+<text  x="781.99" y="447.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="1057.4" y="373" width="13.3" height="15.0" fill="rgb(224,180,25)" rx="2" ry="2" />
+<text  x="1060.42" y="383.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="911.6" y="501" width="13.2" height="15.0" fill="rgb(249,211,39)" rx="2" ry="2" />
+<text  x="914.57" y="511.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="1097.2" y="421" width="13.2" height="15.0" fill="rgb(234,27,43)" rx="2" ry="2" />
+<text  x="1100.19" y="431.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (3 samples, 3.37%)</title><rect x="672.9" y="517" width="39.8" height="15.0" fill="rgb(206,139,28)" rx="2" ry="2" />
+<text  x="675.92" y="527.5" >asm..</text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="646.4" y="421" width="13.3" height="15.0" fill="rgb(210,120,51)" rx="2" ry="2" />
+<text  x="649.40" y="431.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="805.5" y="421" width="13.3" height="15.0" fill="rgb(243,95,28)" rx="2" ry="2" />
+<text  x="808.51" y="431.5" ></text>
+</g>
+<g >
+<title>vcl::font::PhysicalFontFace::CreateFontSubset (1 samples, 1.12%)</title><rect x="208.9" y="517" width="13.2" height="15.0" fill="rgb(229,72,24)" rx="2" ry="2" />
+<text  x="211.88" y="527.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="593.4" y="261" width="13.2" height="15.0" fill="rgb(205,39,17)" rx="2" ry="2" />
+<text  x="596.37" y="271.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="1150.2" y="469" width="13.3" height="15.0" fill="rgb(253,147,36)" rx="2" ry="2" />
+<text  x="1153.22" y="479.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="341.5" y="245" width="13.2" height="15.0" fill="rgb(221,184,23)" rx="2" ry="2" />
+<text  x="344.46" y="255.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="275.2" y="149" width="13.2" height="15.0" fill="rgb(236,126,18)" rx="2" ry="2" />
+<text  x="278.17" y="159.5" ></text>
+</g>
+<g >
+<title>cfree@GLIBC_2.2.5 (1 samples, 1.12%)</title><rect x="1137.0" y="453" width="13.2" height="15.0" fill="rgb(233,135,9)" rx="2" ry="2" />
+<text  x="1139.97" y="463.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="898.3" y="469" width="13.3" height="15.0" fill="rgb(240,135,21)" rx="2" ry="2" />
+<text  x="901.31" y="479.5" ></text>
+</g>
+<g >
+<title>comphelper::OPropertyImplHelper&lt;comphelper::WeakComponentImplHelper&lt;com::sun::star::lang::XServiceInfo, com::sun::star::lang::XInitialization, com::sun::star::util::XChangesListener, com::sun::star::util::XPathSettings&gt;&gt;::setFastPropertyValueImpl (2 samples, 2.25%)</title><rect x="553.6" y="373" width="26.5" height="15.0" fill="rgb(212,2,35)" rx="2" ry="2" />
+<text  x="556.60" y="383.5" >c..</text>
+</g>
+<g >
+<title>vcl::Window::ImplSetClipFlagOverlapWindows (1 samples, 1.12%)</title><rect x="1123.7" y="453" width="13.3" height="15.0" fill="rgb(216,104,43)" rx="2" ry="2" />
+<text  x="1126.71" y="463.5" ></text>
+</g>
+<g >
+<title>LanguageTag::convertToLanguageType (1 samples, 1.12%)</title><rect x="593.4" y="325" width="13.2" height="15.0" fill="rgb(240,179,17)" rx="2" ry="2" />
+<text  x="596.37" y="335.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="421.0" y="437" width="13.3" height="15.0" fill="rgb(236,188,40)" rx="2" ry="2" />
+<text  x="424.01" y="447.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="1110.4" y="405" width="13.3" height="15.0" fill="rgb(205,90,0)" rx="2" ry="2" />
+<text  x="1113.45" y="415.5" ></text>
+</g>
+<g >
+<title>SvtPathOptions_Impl::SetPath (2 samples, 2.25%)</title><rect x="553.6" y="405" width="26.5" height="15.0" fill="rgb(236,158,53)" rx="2" ry="2" />
+<text  x="556.60" y="415.5" >S..</text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="898.3" y="453" width="13.3" height="15.0" fill="rgb(224,34,19)" rx="2" ry="2" />
+<text  x="901.31" y="463.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="208.9" y="421" width="13.2" height="15.0" fill="rgb(247,147,13)" rx="2" ry="2" />
+<text  x="211.88" y="431.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="63.0" y="453" width="13.3" height="15.0" fill="rgb(207,123,50)" rx="2" ry="2" />
+<text  x="66.03" y="463.5" ></text>
+</g>
+<g >
+<title>linguistic::FlushListener::SetDicList (1 samples, 1.12%)</title><rect x="765.7" y="533" width="13.3" height="15.0" fill="rgb(221,120,34)" rx="2" ry="2" />
+<text  x="768.73" y="543.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="89.6" y="437" width="13.2" height="15.0" fill="rgb(208,198,5)" rx="2" ry="2" />
+<text  x="92.55" y="447.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="1004.4" y="453" width="13.2" height="15.0" fill="rgb(218,54,11)" rx="2" ry="2" />
+<text  x="1007.38" y="463.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="885.1" y="485" width="13.2" height="15.0" fill="rgb(239,194,11)" rx="2" ry="2" />
+<text  x="888.06" y="495.5" ></text>
+</g>
+<g >
+<title>[unknown] (6 samples, 6.74%)</title><rect x="142.6" y="533" width="79.5" height="15.0" fill="rgb(251,119,50)" rx="2" ry="2" />
+<text  x="145.58" y="543.5" >[unknown]</text>
+</g>
+<g >
+<title>SfxRequest_Impl::SetPool (1 samples, 1.12%)</title><rect x="447.5" y="533" width="13.3" height="15.0" fill="rgb(223,38,42)" rx="2" ry="2" />
+<text  x="450.53" y="543.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="885.1" y="501" width="13.2" height="15.0" fill="rgb(236,117,1)" rx="2" ry="2" />
+<text  x="888.06" y="511.5" ></text>
+</g>
+<g >
+<title>SfxClipboardChangeListener::LinkStubAsyncExecuteHdl_Impl (1 samples, 1.12%)</title><rect x="527.1" y="229" width="13.2" height="15.0" fill="rgb(209,54,4)" rx="2" ry="2" />
+<text  x="530.08" y="239.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="275.2" y="165" width="13.2" height="15.0" fill="rgb(235,199,6)" rx="2" ry="2" />
+<text  x="278.17" y="175.5" ></text>
+</g>
+<g >
+<title>SvpSalInstance::ImplYield (1 samples, 1.12%)</title><rect x="527.1" y="293" width="13.2" height="15.0" fill="rgb(241,142,47)" rx="2" ry="2" />
+<text  x="530.08" y="303.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="142.6" y="437" width="13.2" height="15.0" fill="rgb(242,153,49)" rx="2" ry="2" />
+<text  x="145.58" y="447.5" ></text>
+</g>
+<g >
+<title>__memmove_avx_unaligned_erms (1 samples, 1.12%)</title><rect x="1057.4" y="389" width="13.3" height="15.0" fill="rgb(231,129,18)" rx="2" ry="2" />
+<text  x="1060.42" y="399.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="275.2" y="197" width="13.2" height="15.0" fill="rgb(233,143,23)" rx="2" ry="2" />
+<text  x="278.17" y="207.5" ></text>
+</g>
+<g >
+<title>do_wp_page (3 samples, 3.37%)</title><rect x="368.0" y="389" width="39.8" height="15.0" fill="rgb(210,95,14)" rx="2" ry="2" />
+<text  x="370.98" y="399.5" >do_..</text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="1044.2" y="437" width="13.2" height="15.0" fill="rgb(246,121,18)" rx="2" ry="2" />
+<text  x="1047.16" y="447.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="752.5" y="501" width="13.2" height="15.0" fill="rgb(222,143,46)" rx="2" ry="2" />
+<text  x="755.47" y="511.5" ></text>
+</g>
+<g >
+<title>hb_ot_face_t::fini (1 samples, 1.12%)</title><rect x="421.0" y="517" width="13.3" height="15.0" fill="rgb(248,162,1)" rx="2" ry="2" />
+<text  x="424.01" y="527.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="195.6" y="453" width="13.3" height="15.0" fill="rgb(228,141,25)" rx="2" ry="2" />
+<text  x="198.62" y="463.5" ></text>
+</g>
+<g >
+<title>_int_malloc (1 samples, 1.12%)</title><rect x="487.3" y="421" width="13.3" height="15.0" fill="rgb(245,108,12)" rx="2" ry="2" />
+<text  x="490.30" y="431.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="1017.6" y="341" width="13.3" height="15.0" fill="rgb(229,24,12)" rx="2" ry="2" />
+<text  x="1020.64" y="351.5" ></text>
+</g>
+<g >
+<title>Document::drainQueue (2 samples, 2.25%)</title><rect x="1057.4" y="469" width="26.5" height="15.0" fill="rgb(219,103,43)" rx="2" ry="2" />
+<text  x="1060.42" y="479.5" >D..</text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="1057.4" y="309" width="13.3" height="15.0" fill="rgb(221,215,20)" rx="2" ry="2" />
+<text  x="1060.42" y="319.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="23.3" y="325" width="13.2" height="15.0" fill="rgb(223,30,33)" rx="2" ry="2" />
+<text  x="26.26" y="335.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="341.5" y="309" width="13.2" height="15.0" fill="rgb(241,45,49)" rx="2" ry="2" />
+<text  x="344.46" y="319.5" ></text>
+</g>
+<g >
+<title>std::_Rb_tree&lt;unsigned long, std::pair&lt;unsigned long const, svx::vector::ObjectContent::ChartKeys&gt;, std::_Select1st&lt;std::pair&lt;unsigned long const, svx::vector::ObjectContent::ChartKeys&gt; &gt;, std::less&lt;unsigned long&gt;, std::allocator&lt;std::pair&lt;unsigned long const, svx::vector::ObjectContent::ChartKeys&gt; &gt; &gt;::_M_get_insert_hint_unique_pos (1 samples, 1.12%)</title><rect x="1163.5" y="533" width="13.2" height="15.0" fill="rgb(251,92,52)" rx="2" ry="2" />
+<text  x="1166.48" y="543.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="659.7" y="405" width="13.2" height="15.0" fill="rgb(215,83,40)" rx="2" ry="2" />
+<text  x="662.66" y="415.5" ></text>
+</g>
+<g >
+<title>_start (11 samples, 12.36%)</title><rect x="222.1" y="533" width="145.9" height="15.0" fill="rgb(210,187,45)" rx="2" ry="2" />
+<text  x="225.13" y="543.5" >_start</text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="1083.9" y="501" width="13.3" height="15.0" fill="rgb(238,225,8)" rx="2" ry="2" />
+<text  x="1086.93" y="511.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="195.6" y="437" width="13.3" height="15.0" fill="rgb(218,59,31)" rx="2" ry="2" />
+<text  x="198.62" y="447.5" ></text>
+</g>
+<g >
+<title>std::thread::_M_start_thread (2 samples, 2.25%)</title><rect x="222.1" y="437" width="26.6" height="15.0" fill="rgb(226,202,42)" rx="2" ry="2" />
+<text  x="225.13" y="447.5" >s..</text>
+</g>
+<g >
+<title>asm_exc_page_fault (2 samples, 2.25%)</title><rect x="858.5" y="517" width="26.6" height="15.0" fill="rgb(243,23,49)" rx="2" ry="2" />
+<text  x="861.54" y="527.5" >a..</text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="36.5" y="341" width="13.3" height="15.0" fill="rgb(223,83,32)" rx="2" ry="2" />
+<text  x="39.52" y="351.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="208.9" y="501" width="13.2" height="15.0" fill="rgb(248,2,39)" rx="2" ry="2" />
+<text  x="211.88" y="511.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="407.8" y="405" width="13.2" height="15.0" fill="rgb(249,202,4)" rx="2" ry="2" />
+<text  x="410.75" y="415.5" ></text>
+</g>
+<g >
+<title>_int_free_merge_chunk (1 samples, 1.12%)</title><rect x="434.3" y="485" width="13.2" height="15.0" fill="rgb(230,98,33)" rx="2" ry="2" />
+<text  x="437.27" y="495.5" ></text>
+</g>
+<g >
+<title>std::string::_Rep::_S_create (1 samples, 1.12%)</title><rect x="845.3" y="533" width="13.2" height="15.0" fill="rgb(237,225,35)" rx="2" ry="2" />
+<text  x="848.28" y="543.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (2 samples, 2.25%)</title><rect x="553.6" y="229" width="26.5" height="15.0" fill="rgb(221,88,18)" rx="2" ry="2" />
+<text  x="556.60" y="239.5" >h..</text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="460.8" y="389" width="13.2" height="15.0" fill="rgb(247,156,6)" rx="2" ry="2" />
+<text  x="463.79" y="399.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="248.7" y="213" width="13.2" height="15.0" fill="rgb(236,125,31)" rx="2" ry="2" />
+<text  x="251.65" y="223.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="646.4" y="389" width="13.3" height="15.0" fill="rgb(248,78,11)" rx="2" ry="2" />
+<text  x="649.40" y="399.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="712.7" y="469" width="13.3" height="15.0" fill="rgb(223,171,24)" rx="2" ry="2" />
+<text  x="715.70" y="479.5" ></text>
+</g>
+<g >
+<title>FileURLToPath (1 samples, 1.12%)</title><rect x="1017.6" y="485" width="13.3" height="15.0" fill="rgb(208,206,31)" rx="2" ry="2" />
+<text  x="1020.64" y="495.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="474.0" y="501" width="13.3" height="15.0" fill="rgb(221,144,17)" rx="2" ry="2" />
+<text  x="477.04" y="511.5" ></text>
+</g>
+<g >
+<title>cfree@GLIBC_2.2.5 (1 samples, 1.12%)</title><rect x="407.8" y="517" width="13.2" height="15.0" fill="rgb(242,199,45)" rx="2" ry="2" />
+<text  x="410.75" y="527.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="36.5" y="357" width="13.3" height="15.0" fill="rgb(253,217,28)" rx="2" ry="2" />
+<text  x="39.52" y="367.5" ></text>
+</g>
+<g >
+<title>do_wp_page (2 samples, 2.25%)</title><rect x="222.1" y="293" width="26.6" height="15.0" fill="rgb(237,135,34)" rx="2" ry="2" />
+<text  x="225.13" y="303.5" >d..</text>
+</g>
+<g >
+<title>COOLWSD::initialize (3 samples, 3.37%)</title><rect x="10.0" y="453" width="39.8" height="15.0" fill="rgb(252,74,40)" rx="2" ry="2" />
+<text  x="13.00" y="463.5" >COO..</text>
+</g>
+<g >
+<title>ImplFontCache::GetFontInstance (1 samples, 1.12%)</title><rect x="1044.2" y="501" width="13.2" height="15.0" fill="rgb(247,67,2)" rx="2" ry="2" />
+<text  x="1047.16" y="511.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="1083.9" y="485" width="13.3" height="15.0" fill="rgb(227,185,45)" rx="2" ry="2" />
+<text  x="1086.93" y="495.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="1150.2" y="437" width="13.3" height="15.0" fill="rgb(236,7,33)" rx="2" ry="2" />
+<text  x="1153.22" y="447.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="580.1" y="277" width="13.3" height="15.0" fill="rgb(209,167,21)" rx="2" ry="2" />
+<text  x="583.11" y="287.5" ></text>
+</g>
+<g >
+<title>FT_New_Size (1 samples, 1.12%)</title><rect x="169.1" y="485" width="13.3" height="15.0" fill="rgb(205,29,48)" rx="2" ry="2" />
+<text  x="172.10" y="495.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="49.8" y="405" width="13.2" height="15.0" fill="rgb(253,144,47)" rx="2" ry="2" />
+<text  x="52.78" y="415.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="513.8" y="325" width="13.3" height="15.0" fill="rgb(222,136,1)" rx="2" ry="2" />
+<text  x="516.82" y="335.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (3 samples, 3.37%)</title><rect x="606.6" y="501" width="39.8" height="15.0" fill="rgb(239,74,29)" rx="2" ry="2" />
+<text  x="609.63" y="511.5" >exc..</text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="1070.7" y="389" width="13.2" height="15.0" fill="rgb(243,118,16)" rx="2" ry="2" />
+<text  x="1073.67" y="399.5" ></text>
+</g>
+<g >
+<title>_int_free (1 samples, 1.12%)</title><rect x="434.3" y="501" width="13.2" height="15.0" fill="rgb(232,117,53)" rx="2" ry="2" />
+<text  x="437.27" y="511.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="593.4" y="197" width="13.2" height="15.0" fill="rgb(210,2,20)" rx="2" ry="2" />
+<text  x="596.37" y="207.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (2 samples, 2.25%)</title><rect x="977.9" y="437" width="26.5" height="15.0" fill="rgb(236,85,0)" rx="2" ry="2" />
+<text  x="980.87" y="447.5" >a..</text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="1044.2" y="421" width="13.2" height="15.0" fill="rgb(228,216,21)" rx="2" ry="2" />
+<text  x="1047.16" y="431.5" ></text>
+</g>
+<g >
+<title>com::sun::star::linguistic2::XHyphenatedWord::static_type (1 samples, 1.12%)</title><rect x="659.7" y="533" width="13.2" height="15.0" fill="rgb(215,26,38)" rx="2" ry="2" />
+<text  x="662.66" y="543.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="169.1" y="437" width="13.3" height="15.0" fill="rgb(249,190,24)" rx="2" ry="2" />
+<text  x="172.10" y="447.5" ></text>
+</g>
+<g >
+<title>LanguageTag::getLanguageType (1 samples, 1.12%)</title><rect x="593.4" y="309" width="13.2" height="15.0" fill="rgb(254,22,41)" rx="2" ry="2" />
+<text  x="596.37" y="319.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="169.1" y="373" width="13.3" height="15.0" fill="rgb(221,40,43)" rx="2" ry="2" />
+<text  x="172.10" y="383.5" ></text>
+</g>
+<g >
+<title>sc::VectorContent::sheetState (1 samples, 1.12%)</title><rect x="1163.5" y="501" width="13.2" height="15.0" fill="rgb(234,203,16)" rx="2" ry="2" />
+<text  x="1166.48" y="511.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="752.5" y="437" width="13.2" height="15.0" fill="rgb(213,101,32)" rx="2" ry="2" />
+<text  x="755.47" y="447.5" ></text>
+</g>
+<g >
+<title>WebSocketHandler::handleTCPStream (8 samples, 8.99%)</title><rect x="248.7" y="421" width="106.0" height="15.0" fill="rgb(220,106,45)" rx="2" ry="2" />
+<text  x="251.65" y="431.5" >WebSocketHan..</text>
+</g>
+<g >
+<title>FileUtil::setSysTempDirectoryPath (1 samples, 1.12%)</title><rect x="23.3" y="405" width="13.2" height="15.0" fill="rgb(208,215,16)" rx="2" ry="2" />
+<text  x="26.26" y="415.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="1030.9" y="485" width="13.3" height="15.0" fill="rgb(220,42,22)" rx="2" ry="2" />
+<text  x="1033.90" y="495.5" ></text>
+</g>
+<g >
+<title>DicList::SearchForDictionaries (1 samples, 1.12%)</title><rect x="593.4" y="357" width="13.2" height="15.0" fill="rgb(239,129,17)" rx="2" ry="2" />
+<text  x="596.37" y="367.5" ></text>
+</g>
+<g >
+<title>LanguageTag::getImpl (1 samples, 1.12%)</title><rect x="593.4" y="293" width="13.2" height="15.0" fill="rgb(232,213,54)" rx="2" ry="2" />
+<text  x="596.37" y="303.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="341.5" y="277" width="13.2" height="15.0" fill="rgb(224,79,26)" rx="2" ry="2" />
+<text  x="344.46" y="287.5" ></text>
+</g>
+<g >
+<title>lokit_main (5 samples, 5.62%)</title><rect x="540.3" y="453" width="66.3" height="15.0" fill="rgb(224,128,14)" rx="2" ry="2" />
+<text  x="543.34" y="463.5" >lokit_m..</text>
+</g>
+<g >
+<title>kitbroker (12 samples, 13.48%)</title><rect x="1030.9" y="549" width="159.1" height="15.0" fill="rgb(225,143,23)" rx="2" ry="2" />
+<text  x="1033.90" y="559.5" >kitbroker</text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="832.0" y="469" width="13.3" height="15.0" fill="rgb(242,87,48)" rx="2" ry="2" />
+<text  x="835.02" y="479.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="765.7" y="421" width="13.3" height="15.0" fill="rgb(223,58,3)" rx="2" ry="2" />
+<text  x="768.73" y="431.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="407.8" y="437" width="13.2" height="15.0" fill="rgb(232,162,48)" rx="2" ry="2" />
+<text  x="410.75" y="447.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (3 samples, 3.37%)</title><rect x="102.8" y="485" width="39.8" height="15.0" fill="rgb(214,185,18)" rx="2" ry="2" />
+<text  x="105.81" y="495.5" >asm..</text>
+</g>
+<g >
+<title>sd::DrawController::~DrawController (1 samples, 1.12%)</title><rect x="805.5" y="501" width="13.3" height="15.0" fill="rgb(236,32,53)" rx="2" ry="2" />
+<text  x="808.51" y="511.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="1163.5" y="437" width="13.2" height="15.0" fill="rgb(207,13,39)" rx="2" ry="2" />
+<text  x="1166.48" y="447.5" ></text>
+</g>
+<g >
+<title>SvpSalInstance::DoYield (1 samples, 1.12%)</title><rect x="527.1" y="309" width="13.2" height="15.0" fill="rgb(227,228,28)" rx="2" ry="2" />
+<text  x="530.08" y="319.5" ></text>
+</g>
+<g >
+<title>std::_Hashtable&lt;rtl::OUString, std::pair&lt;rtl::OUString const, std::unique_ptr&lt;vcl::font::PhysicalFontFamily, std::default_delete&lt;vcl::font::PhysicalFontFamily&gt; &gt; &gt;, std::allocator&lt;std::pair&lt;rtl::OUString const, std::unique_ptr&lt;vcl::font::PhysicalFontFamily, std::default_delete&lt;vcl::font::PhysicalFontFamily&gt; &gt; &gt; &gt;, std::__detail::_Select1st, std::equal_to&lt;rtl::OUString&gt;, std::hash&lt;rtl::OUString&gt;, std::__detail::_Mod_range_hashing, std::__detail::_Default_ranged_hash, std::__detail::_Prime_rehash_policy, std::__detail::_Hashtable_traits&lt;true, false, true&gt; &gt;::_M_rehash (1 samples, 1.12%)</title><rect x="182.4" y="501" width="13.2" height="15.0" fill="rgb(249,219,53)" rx="2" ry="2" />
+<text  x="185.36" y="511.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (2 samples, 2.25%)</title><rect x="858.5" y="453" width="26.6" height="15.0" fill="rgb(254,3,48)" rx="2" ry="2" />
+<text  x="861.54" y="463.5" >_..</text>
+</g>
+<g >
+<title>[libcairo-lo.so.2] (2 samples, 2.25%)</title><rect x="977.9" y="485" width="26.5" height="15.0" fill="rgb(205,28,6)" rx="2" ry="2" />
+<text  x="980.87" y="495.5" >[..</text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="765.7" y="485" width="13.3" height="15.0" fill="rgb(231,118,5)" rx="2" ry="2" />
+<text  x="768.73" y="495.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="1123.7" y="389" width="13.3" height="15.0" fill="rgb(246,109,42)" rx="2" ry="2" />
+<text  x="1126.71" y="399.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="964.6" y="405" width="13.3" height="15.0" fill="rgb(211,142,37)" rx="2" ry="2" />
+<text  x="967.61" y="415.5" ></text>
+</g>
+<g >
+<title>__memset_avx2_unaligned_erms (1 samples, 1.12%)</title><rect x="1070.7" y="421" width="13.2" height="15.0" fill="rgb(226,186,28)" rx="2" ry="2" />
+<text  x="1073.67" y="431.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="474.0" y="485" width="13.3" height="15.0" fill="rgb(224,42,21)" rx="2" ry="2" />
+<text  x="477.04" y="495.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (3 samples, 3.37%)</title><rect x="368.0" y="421" width="39.8" height="15.0" fill="rgb(233,124,54)" rx="2" ry="2" />
+<text  x="370.98" y="431.5" >han..</text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="261.9" y="213" width="13.3" height="15.0" fill="rgb(237,216,41)" rx="2" ry="2" />
+<text  x="264.91" y="223.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="76.3" y="453" width="13.3" height="15.0" fill="rgb(220,153,3)" rx="2" ry="2" />
+<text  x="79.29" y="463.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (2 samples, 2.25%)</title><rect x="977.9" y="421" width="26.5" height="15.0" fill="rgb(228,81,6)" rx="2" ry="2" />
+<text  x="980.87" y="431.5" >e..</text>
+</g>
+<g >
+<title>pthread_create@GLIBC_2.2.5 (2 samples, 2.25%)</title><rect x="222.1" y="421" width="26.6" height="15.0" fill="rgb(246,23,38)" rx="2" ry="2" />
+<text  x="225.13" y="431.5" >p..</text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="805.5" y="373" width="13.3" height="15.0" fill="rgb(208,6,38)" rx="2" ry="2" />
+<text  x="808.51" y="383.5" ></text>
+</g>
+<g >
+<title>configmgr::ChildAccess::getRelativePath (1 samples, 1.12%)</title><rect x="712.7" y="533" width="13.3" height="15.0" fill="rgb(218,96,17)" rx="2" ry="2" />
+<text  x="715.70" y="543.5" ></text>
+</g>
+<g >
+<title>unlink_chunk.isra.0 (1 samples, 1.12%)</title><rect x="1017.6" y="373" width="13.3" height="15.0" fill="rgb(216,65,14)" rx="2" ry="2" />
+<text  x="1020.64" y="383.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="951.3" y="405" width="13.3" height="15.0" fill="rgb(228,177,24)" rx="2" ry="2" />
+<text  x="954.35" y="415.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="500.6" y="437" width="13.2" height="15.0" fill="rgb(242,99,18)" rx="2" ry="2" />
+<text  x="503.56" y="447.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="460.8" y="469" width="13.2" height="15.0" fill="rgb(233,179,46)" rx="2" ry="2" />
+<text  x="463.79" y="479.5" ></text>
+</g>
+<g >
+<title>_int_free (1 samples, 1.12%)</title><rect x="407.8" y="501" width="13.2" height="15.0" fill="rgb(246,28,11)" rx="2" ry="2" />
+<text  x="410.75" y="511.5" ></text>
+</g>
+<g >
+<title>_int_free (1 samples, 1.12%)</title><rect x="195.6" y="469" width="13.3" height="15.0" fill="rgb(241,170,41)" rx="2" ry="2" />
+<text  x="198.62" y="479.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (2 samples, 2.25%)</title><rect x="858.5" y="501" width="26.6" height="15.0" fill="rgb(228,30,15)" rx="2" ry="2" />
+<text  x="861.54" y="511.5" >e..</text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="1110.4" y="341" width="13.3" height="15.0" fill="rgb(230,34,48)" rx="2" ry="2" />
+<text  x="1113.45" y="351.5" ></text>
+</g>
+<g >
+<title>forkit (30 samples, 33.71%)</title><rect x="49.8" y="549" width="397.7" height="15.0" fill="rgb(229,171,46)" rx="2" ry="2" />
+<text  x="52.78" y="559.5" >forkit</text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="1083.9" y="453" width="13.3" height="15.0" fill="rgb(227,59,13)" rx="2" ry="2" />
+<text  x="1086.93" y="463.5" ></text>
+</g>
+<g >
+<title>cppu::_copyConstructAnyFromData (1 samples, 1.12%)</title><rect x="964.6" y="501" width="13.3" height="15.0" fill="rgb(218,145,5)" rx="2" ry="2" />
+<text  x="967.61" y="511.5" ></text>
+</g>
+<g >
+<title>kit_spare (39 samples, 43.82%)</title><rect x="447.5" y="549" width="517.1" height="15.0" fill="rgb(231,183,38)" rx="2" ry="2" />
+<text  x="450.53" y="559.5" >kit_spare</text>
+</g>
+<g >
+<title>_int_free (1 samples, 1.12%)</title><rect x="460.8" y="485" width="13.2" height="15.0" fill="rgb(247,18,36)" rx="2" ry="2" />
+<text  x="463.79" y="495.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="513.8" y="357" width="13.3" height="15.0" fill="rgb(228,163,36)" rx="2" ry="2" />
+<text  x="516.82" y="367.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="540.3" y="357" width="13.3" height="15.0" fill="rgb(218,140,6)" rx="2" ry="2" />
+<text  x="543.34" y="367.5" ></text>
+</g>
+<g >
+<title>osl::detail::convertPathnameToUrl (1 samples, 1.12%)</title><rect x="487.3" y="469" width="13.3" height="15.0" fill="rgb(254,28,4)" rx="2" ry="2" />
+<text  x="490.30" y="479.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="1070.7" y="357" width="13.2" height="15.0" fill="rgb(210,80,37)" rx="2" ry="2" />
+<text  x="1073.67" y="367.5" ></text>
+</g>
+<g >
+<title>_int_free (1 samples, 1.12%)</title><rect x="421.0" y="485" width="13.3" height="15.0" fill="rgb(208,217,45)" rx="2" ry="2" />
+<text  x="424.01" y="495.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="739.2" y="517" width="13.3" height="15.0" fill="rgb(230,49,27)" rx="2" ry="2" />
+<text  x="742.21" y="527.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="169.1" y="389" width="13.3" height="15.0" fill="rgb(205,68,53)" rx="2" ry="2" />
+<text  x="172.10" y="399.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="540.3" y="405" width="13.3" height="15.0" fill="rgb(222,182,34)" rx="2" ry="2" />
+<text  x="543.34" y="415.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="739.2" y="501" width="13.3" height="15.0" fill="rgb(246,146,14)" rx="2" ry="2" />
+<text  x="742.21" y="511.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (3 samples, 3.37%)</title><rect x="606.6" y="485" width="39.8" height="15.0" fill="rgb(208,127,38)" rx="2" ry="2" />
+<text  x="609.63" y="495.5" >do_..</text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="434.3" y="421" width="13.2" height="15.0" fill="rgb(247,75,34)" rx="2" ry="2" />
+<text  x="437.27" y="431.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="447.5" y="501" width="13.3" height="15.0" fill="rgb(228,133,47)" rx="2" ry="2" />
+<text  x="450.53" y="511.5" ></text>
+</g>
+<g >
+<title>cppu::idefaultConstructElements (1 samples, 1.12%)</title><rect x="739.2" y="533" width="13.3" height="15.0" fill="rgb(245,163,0)" rx="2" ry="2" />
+<text  x="742.21" y="543.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="275.2" y="181" width="13.2" height="15.0" fill="rgb(216,25,8)" rx="2" ry="2" />
+<text  x="278.17" y="191.5" ></text>
+</g>
+<g >
+<title>sd::DrawController::~DrawController (2 samples, 2.25%)</title><rect x="792.2" y="517" width="26.6" height="15.0" fill="rgb(213,146,0)" rx="2" ry="2" />
+<text  x="795.25" y="527.5" >s..</text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="1017.6" y="309" width="13.3" height="15.0" fill="rgb(233,76,35)" rx="2" ry="2" />
+<text  x="1020.64" y="319.5" ></text>
+</g>
+<g >
+<title>DicList::initialize (1 samples, 1.12%)</title><rect x="593.4" y="389" width="13.2" height="15.0" fill="rgb(205,195,15)" rx="2" ry="2" />
+<text  x="596.37" y="399.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (3 samples, 3.37%)</title><rect x="672.9" y="453" width="39.8" height="15.0" fill="rgb(215,110,51)" rx="2" ry="2" />
+<text  x="675.92" y="463.5" >__h..</text>
+</g>
+<g >
+<title>lokit_main (2 samples, 2.25%)</title><rect x="513.8" y="437" width="26.5" height="15.0" fill="rgb(218,20,5)" rx="2" ry="2" />
+<text  x="516.82" y="447.5" >l..</text>
+</g>
+<g >
+<title>psh_globals_destroy (1 samples, 1.12%)</title><rect x="76.3" y="501" width="13.3" height="15.0" fill="rgb(216,192,2)" rx="2" ry="2" />
+<text  x="79.29" y="511.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="1030.9" y="469" width="13.3" height="15.0" fill="rgb(244,210,27)" rx="2" ry="2" />
+<text  x="1033.90" y="479.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="10.0" y="213" width="13.3" height="15.0" fill="rgb(207,157,6)" rx="2" ry="2" />
+<text  x="13.00" y="223.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="1017.6" y="277" width="13.3" height="15.0" fill="rgb(234,222,17)" rx="2" ry="2" />
+<text  x="1020.64" y="287.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (3 samples, 3.37%)</title><rect x="368.0" y="437" width="39.8" height="15.0" fill="rgb(206,109,45)" rx="2" ry="2" />
+<text  x="370.98" y="447.5" >do_..</text>
+</g>
+<g >
+<title>do_user_addr_fault (3 samples, 3.37%)</title><rect x="301.7" y="261" width="39.8" height="15.0" fill="rgb(205,50,33)" rx="2" ry="2" />
+<text  x="304.69" y="271.5" >do_..</text>
+</g>
+<g >
+<title>cfree@GLIBC_2.2.5 (1 samples, 1.12%)</title><rect x="195.6" y="485" width="13.3" height="15.0" fill="rgb(245,11,21)" rx="2" ry="2" />
+<text  x="198.62" y="495.5" ></text>
+</g>
+<g >
+<title>linguistic::FlushListener::propertyChange (1 samples, 1.12%)</title><rect x="779.0" y="533" width="13.2" height="15.0" fill="rgb(248,162,37)" rx="2" ry="2" />
+<text  x="781.99" y="543.5" ></text>
+</g>
+<g >
+<title>Document::drainCallbacks (1 samples, 1.12%)</title><rect x="1057.4" y="453" width="13.3" height="15.0" fill="rgb(213,84,24)" rx="2" ry="2" />
+<text  x="1060.42" y="463.5" ></text>
+</g>
+<g >
+<title>FreetypeFont::~FreetypeFont (1 samples, 1.12%)</title><rect x="248.7" y="309" width="13.2" height="15.0" fill="rgb(216,17,48)" rx="2" ry="2" />
+<text  x="251.65" y="319.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="513.8" y="341" width="13.3" height="15.0" fill="rgb(237,143,13)" rx="2" ry="2" />
+<text  x="516.82" y="351.5" ></text>
+</g>
+<g >
+<title>FreetypeFont::GetGlyphOutline (1 samples, 1.12%)</title><rect x="49.8" y="501" width="13.2" height="15.0" fill="rgb(251,23,22)" rx="2" ry="2" />
+<text  x="52.78" y="511.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="1176.7" y="469" width="13.3" height="15.0" fill="rgb(222,129,50)" rx="2" ry="2" />
+<text  x="1179.74" y="479.5" ></text>
+</g>
+<g >
+<title>malloc (1 samples, 1.12%)</title><rect x="646.4" y="501" width="13.3" height="15.0" fill="rgb(236,220,3)" rx="2" ry="2" />
+<text  x="649.40" y="511.5" ></text>
+</g>
+<g >
+<title>cppu::_copyConstructAny (1 samples, 1.12%)</title><rect x="964.6" y="517" width="13.3" height="15.0" fill="rgb(248,54,48)" rx="2" ry="2" />
+<text  x="967.61" y="527.5" ></text>
+</g>
+<g >
+<title>osl::detail::convertUrlToPathname (1 samples, 1.12%)</title><rect x="1017.6" y="469" width="13.3" height="15.0" fill="rgb(247,196,19)" rx="2" ry="2" />
+<text  x="1020.64" y="479.5" ></text>
+</g>
+<g >
+<title>[libmergedlo.so] (1 samples, 1.12%)</title><rect x="1030.9" y="533" width="13.3" height="15.0" fill="rgb(206,195,26)" rx="2" ry="2" />
+<text  x="1033.90" y="543.5" ></text>
+</g>
+<g >
+<title>std::_Hashtable&lt;GlyphBoundRectCacheKey, std::pair&lt;GlyphBoundRectCacheKey const, std::_List_iterator&lt;std::pair&lt;GlyphBoundRectCacheKey, basegfx::B2DRange&gt; &gt; &gt;, std::pmr::polymorphic_allocator&lt;std::pair&lt;GlyphBoundRectCacheKey const, std::_List_iterator&lt;std::pair&lt;GlyphBoundRectCacheKey, basegfx::B2DRange&gt; &gt; &gt; &gt;, std::__detail::_Select1st, std::equal_to&lt;GlyphBoundRectCacheKey&gt;, GlyphBoundRectCacheHash, std::__detail::_Mod_range_hashing, std::__detail::_Default_ranged_hash, std::__detail::_Prime_rehash_policy, std::__detail::_Hashtable_traits&lt;true, false, true&gt; &gt;::~_Hashtable (1 samples, 1.12%)</title><rect x="261.9" y="325" width="13.3" height="15.0" fill="rgb(238,190,21)" rx="2" ry="2" />
+<text  x="264.91" y="335.5" ></text>
+</g>
+<g >
+<title>std::_Hashtable&lt;rtl::OUString, std::pair&lt;rtl::OUString const, std::unique_ptr&lt;vcl::font::PhysicalFontFamily, std::default_delete&lt;vcl::font::PhysicalFontFamily&gt; &gt; &gt;, std::allocator&lt;std::pair&lt;rtl::OUString const, std::unique_ptr&lt;vcl::font::PhysicalFontFamily, std::default_delete&lt;vcl::font::PhysicalFontFamily&gt; &gt; &gt; &gt;, std::__detail::_Select1st, std::equal_to&lt;rtl::OUString&gt;, std::hash&lt;rtl::OUString&gt;, std::__detail::_Mod_range_hashing, std::__detail::_Default_ranged_hash, std::__detail::_Prime_rehash_policy, std::__detail::_Hashtable_traits&lt;true, false, true&gt; &gt;::clear (4 samples, 4.49%)</title><rect x="301.7" y="341" width="53.0" height="15.0" fill="rgb(223,65,41)" rx="2" ry="2" />
+<text  x="304.69" y="351.5" >std::..</text>
+</g>
+<g >
+<title>_int_free (1 samples, 1.12%)</title><rect x="779.0" y="501" width="13.2" height="15.0" fill="rgb(249,44,45)" rx="2" ry="2" />
+<text  x="781.99" y="511.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="1123.7" y="325" width="13.3" height="15.0" fill="rgb(247,39,54)" rx="2" ry="2" />
+<text  x="1126.71" y="335.5" ></text>
+</g>
+<g >
+<title>cff_size_done (1 samples, 1.12%)</title><rect x="76.3" y="517" width="13.3" height="15.0" fill="rgb(230,185,52)" rx="2" ry="2" />
+<text  x="79.29" y="527.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="434.3" y="389" width="13.2" height="15.0" fill="rgb(211,105,21)" rx="2" ry="2" />
+<text  x="437.27" y="399.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="513.8" y="309" width="13.3" height="15.0" fill="rgb(212,144,40)" rx="2" ry="2" />
+<text  x="516.82" y="319.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="1070.7" y="373" width="13.2" height="15.0" fill="rgb(230,55,42)" rx="2" ry="2" />
+<text  x="1073.67" y="383.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="36.5" y="325" width="13.3" height="15.0" fill="rgb(250,199,0)" rx="2" ry="2" />
+<text  x="39.52" y="335.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="169.1" y="421" width="13.3" height="15.0" fill="rgb(240,183,38)" rx="2" ry="2" />
+<text  x="172.10" y="431.5" ></text>
+</g>
+<g >
+<title>InnerYield (1 samples, 1.12%)</title><rect x="527.1" y="325" width="13.2" height="15.0" fill="rgb(227,59,48)" rx="2" ry="2" />
+<text  x="530.08" y="335.5" ></text>
+</g>
+<g >
+<title>RenderTiles::doRender (1 samples, 1.12%)</title><rect x="1070.7" y="437" width="13.2" height="15.0" fill="rgb(228,178,38)" rx="2" ry="2" />
+<text  x="1073.67" y="447.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="49.8" y="437" width="13.2" height="15.0" fill="rgb(222,119,12)" rx="2" ry="2" />
+<text  x="52.78" y="447.5" ></text>
+</g>
+<g >
+<title>SfxBaseController::~SfxBaseController (1 samples, 1.12%)</title><rect x="792.2" y="501" width="13.3" height="15.0" fill="rgb(234,158,11)" rx="2" ry="2" />
+<text  x="795.25" y="511.5" ></text>
+</g>
+<g >
+<title>ImplFontCache::Invalidate (1 samples, 1.12%)</title><rect x="248.7" y="373" width="13.2" height="15.0" fill="rgb(222,113,25)" rx="2" ry="2" />
+<text  x="251.65" y="383.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="593.4" y="229" width="13.2" height="15.0" fill="rgb(215,161,54)" rx="2" ry="2" />
+<text  x="596.37" y="239.5" ></text>
+</g>
+<g >
+<title>_dl_allocate_tls_init (2 samples, 2.25%)</title><rect x="222.1" y="405" width="26.6" height="15.0" fill="rgb(221,148,54)" rx="2" ry="2" />
+<text  x="225.13" y="415.5" >_..</text>
+</g>
+<g >
+<title>cokit_hook_2 (1 samples, 1.12%)</title><rect x="513.8" y="421" width="13.3" height="15.0" fill="rgb(241,113,5)" rx="2" ry="2" />
+<text  x="516.82" y="431.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="1004.4" y="373" width="13.2" height="15.0" fill="rgb(207,146,14)" rx="2" ry="2" />
+<text  x="1007.38" y="383.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="885.1" y="517" width="13.2" height="15.0" fill="rgb(234,71,51)" rx="2" ry="2" />
+<text  x="888.06" y="527.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="1004.4" y="437" width="13.2" height="15.0" fill="rgb(216,78,34)" rx="2" ry="2" />
+<text  x="1007.38" y="447.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="540.3" y="325" width="13.3" height="15.0" fill="rgb(218,206,20)" rx="2" ry="2" />
+<text  x="543.34" y="335.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="712.7" y="437" width="13.3" height="15.0" fill="rgb(217,17,4)" rx="2" ry="2" />
+<text  x="715.70" y="447.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="142.6" y="421" width="13.2" height="15.0" fill="rgb(207,69,18)" rx="2" ry="2" />
+<text  x="145.58" y="431.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="63.0" y="405" width="13.3" height="15.0" fill="rgb(223,10,40)" rx="2" ry="2" />
+<text  x="66.03" y="415.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="593.4" y="213" width="13.2" height="15.0" fill="rgb(213,82,35)" rx="2" ry="2" />
+<text  x="596.37" y="223.5" ></text>
+</g>
+<g >
+<title>configmgr::Components::initGlobalBroadcaster (2 samples, 2.25%)</title><rect x="553.6" y="309" width="26.5" height="15.0" fill="rgb(223,225,44)" rx="2" ry="2" />
+<text  x="556.60" y="319.5" >c..</text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="1110.4" y="421" width="13.3" height="15.0" fill="rgb(238,160,40)" rx="2" ry="2" />
+<text  x="1113.45" y="431.5" ></text>
+</g>
+<g >
+<title>cfree@GLIBC_2.2.5 (1 samples, 1.12%)</title><rect x="460.8" y="501" width="13.2" height="15.0" fill="rgb(245,137,34)" rx="2" ry="2" />
+<text  x="463.79" y="511.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="155.8" y="405" width="13.3" height="15.0" fill="rgb(245,60,28)" rx="2" ry="2" />
+<text  x="158.84" y="415.5" ></text>
+</g>
+<g >
+<title>StreamSocket::setHandler (1 samples, 1.12%)</title><rect x="1110.4" y="453" width="13.3" height="15.0" fill="rgb(212,130,4)" rx="2" ry="2" />
+<text  x="1113.45" y="463.5" ></text>
+</g>
+<g >
+<title>_int_free (3 samples, 3.37%)</title><rect x="301.7" y="309" width="39.8" height="15.0" fill="rgb(212,141,22)" rx="2" ry="2" />
+<text  x="304.69" y="319.5" >_in..</text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="49.8" y="485" width="13.2" height="15.0" fill="rgb(207,38,42)" rx="2" ry="2" />
+<text  x="52.78" y="495.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="964.6" y="485" width="13.3" height="15.0" fill="rgb(211,40,49)" rx="2" ry="2" />
+<text  x="967.61" y="495.5" ></text>
+</g>
+<g >
+<title>vcl::font::PhysicalFontCollection::~PhysicalFontCollection (1 samples, 1.12%)</title><rect x="434.3" y="533" width="13.2" height="15.0" fill="rgb(252,168,12)" rx="2" ry="2" />
+<text  x="437.27" y="543.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (3 samples, 3.37%)</title><rect x="672.9" y="485" width="39.8" height="15.0" fill="rgb(222,100,22)" rx="2" ry="2" />
+<text  x="675.92" y="495.5" >do_..</text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="911.6" y="469" width="13.2" height="15.0" fill="rgb(239,41,6)" rx="2" ry="2" />
+<text  x="914.57" y="479.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="447.5" y="469" width="13.3" height="15.0" fill="rgb(251,203,5)" rx="2" ry="2" />
+<text  x="450.53" y="479.5" ></text>
+</g>
+<g >
+<title>FreetypeFont::~FreetypeFont (1 samples, 1.12%)</title><rect x="275.2" y="277" width="13.2" height="15.0" fill="rgb(221,145,4)" rx="2" ry="2" />
+<text  x="278.17" y="287.5" ></text>
+</g>
+<g >
+<title>sc::VectorContent::writeRequestedSheet (1 samples, 1.12%)</title><rect x="1163.5" y="517" width="13.2" height="15.0" fill="rgb(209,71,26)" rx="2" ry="2" />
+<text  x="1166.48" y="527.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="500.6" y="373" width="13.2" height="15.0" fill="rgb(219,199,32)" rx="2" ry="2" />
+<text  x="503.56" y="383.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="646.4" y="469" width="13.3" height="15.0" fill="rgb(205,214,45)" rx="2" ry="2" />
+<text  x="649.40" y="479.5" ></text>
+</g>
+<g >
+<title>ImplSVMain (1 samples, 1.12%)</title><rect x="527.1" y="373" width="13.2" height="15.0" fill="rgb(223,58,35)" rx="2" ry="2" />
+<text  x="530.08" y="383.5" ></text>
+</g>
+<g >
+<title>vcl::font::PhysicalFontFamily::~PhysicalFontFamily (1 samples, 1.12%)</title><rect x="341.5" y="325" width="13.2" height="15.0" fill="rgb(220,116,2)" rx="2" ry="2" />
+<text  x="344.46" y="335.5" ></text>
+</g>
+<g >
+<title>__tsearch (1 samples, 1.12%)</title><rect x="540.3" y="421" width="13.3" height="15.0" fill="rgb(233,63,25)" rx="2" ry="2" />
+<text  x="543.34" y="431.5" ></text>
+</g>
+<g >
+<title>hb_ot_shape_plan_t::position (1 samples, 1.12%)</title><rect x="1137.0" y="469" width="13.2" height="15.0" fill="rgb(236,50,23)" rx="2" ry="2" />
+<text  x="1139.97" y="479.5" ></text>
+</g>
+<g >
+<title>_int_free (1 samples, 1.12%)</title><rect x="951.3" y="485" width="13.3" height="15.0" fill="rgb(223,227,48)" rx="2" ry="2" />
+<text  x="954.35" y="495.5" ></text>
+</g>
+<g >
+<title>__new_exitfn (1 samples, 1.12%)</title><rect x="845.3" y="501" width="13.2" height="15.0" fill="rgb(239,112,14)" rx="2" ry="2" />
+<text  x="848.28" y="511.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="248.7" y="197" width="13.2" height="15.0" fill="rgb(249,113,31)" rx="2" ry="2" />
+<text  x="251.65" y="207.5" ></text>
+</g>
+<g >
+<title>_int_free (1 samples, 1.12%)</title><rect x="261.9" y="277" width="13.3" height="15.0" fill="rgb(211,135,1)" rx="2" ry="2" />
+<text  x="264.91" y="287.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (3 samples, 3.37%)</title><rect x="102.8" y="421" width="39.8" height="15.0" fill="rgb(234,74,28)" rx="2" ry="2" />
+<text  x="105.81" y="431.5" >__h..</text>
+</g>
+<g >
+<title>ReadDicVersion (1 samples, 1.12%)</title><rect x="593.4" y="341" width="13.2" height="15.0" fill="rgb(221,60,36)" rx="2" ry="2" />
+<text  x="596.37" y="351.5" ></text>
+</g>
+<g >
+<title>[unknown] (3 samples, 3.37%)</title><rect x="474.0" y="533" width="39.8" height="15.0" fill="rgb(218,3,53)" rx="2" ry="2" />
+<text  x="477.04" y="543.5" >[un..</text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="898.3" y="437" width="13.3" height="15.0" fill="rgb(237,141,3)" rx="2" ry="2" />
+<text  x="901.31" y="447.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="593.4" y="245" width="13.2" height="15.0" fill="rgb(246,77,3)" rx="2" ry="2" />
+<text  x="596.37" y="255.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="1137.0" y="357" width="13.2" height="15.0" fill="rgb(249,178,26)" rx="2" ry="2" />
+<text  x="1139.97" y="367.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="89.6" y="501" width="13.2" height="15.0" fill="rgb(241,147,29)" rx="2" ry="2" />
+<text  x="92.55" y="511.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="1137.0" y="341" width="13.2" height="15.0" fill="rgb(236,15,6)" rx="2" ry="2" />
+<text  x="1139.97" y="351.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="421.0" y="469" width="13.3" height="15.0" fill="rgb(239,101,41)" rx="2" ry="2" />
+<text  x="424.01" y="479.5" ></text>
+</g>
+<g >
+<title>std::__detail::_List_node_base::_M_transfer (1 samples, 1.12%)</title><rect x="1044.2" y="485" width="13.2" height="15.0" fill="rgb(205,55,31)" rx="2" ry="2" />
+<text  x="1047.16" y="495.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="155.8" y="373" width="13.3" height="15.0" fill="rgb(237,87,3)" rx="2" ry="2" />
+<text  x="158.84" y="383.5" ></text>
+</g>
+<g >
+<title>Poco::Util::Application::run (3 samples, 3.37%)</title><rect x="10.0" y="469" width="39.8" height="15.0" fill="rgb(243,112,2)" rx="2" ry="2" />
+<text  x="13.00" y="479.5" >Poc..</text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="341.5" y="261" width="13.2" height="15.0" fill="rgb(217,20,53)" rx="2" ry="2" />
+<text  x="344.46" y="271.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="447.5" y="485" width="13.3" height="15.0" fill="rgb(232,197,25)" rx="2" ry="2" />
+<text  x="450.53" y="495.5" ></text>
+</g>
+<g >
+<title>configmgr::Access::acquireCounting (2 samples, 2.25%)</title><rect x="553.6" y="293" width="26.5" height="15.0" fill="rgb(254,147,44)" rx="2" ry="2" />
+<text  x="556.60" y="303.5" >c..</text>
+</g>
+<g >
+<title>__libc_start_main@@GLIBC_2.34 (3 samples, 3.37%)</title><rect x="10.0" y="517" width="39.8" height="15.0" fill="rgb(211,79,25)" rx="2" ry="2" />
+<text  x="13.00" y="527.5" >__l..</text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="288.4" y="325" width="13.3" height="15.0" fill="rgb(223,106,41)" rx="2" ry="2" />
+<text  x="291.43" y="335.5" ></text>
+</g>
+<g >
+<title>non-virtual thunk to comphelper::OPropertyImplHelper&lt;comphelper::WeakComponentImplHelper&lt;com::sun::star::lang::XServiceInfo, com::sun::star::lang::XInitialization, com::sun::star::util::XChangesListener, com::sun::star::util::XPathSettings&gt;&gt;::setFastPropertyValue (2 samples, 2.25%)</title><rect x="553.6" y="389" width="26.5" height="15.0" fill="rgb(236,77,49)" rx="2" ry="2" />
+<text  x="556.60" y="399.5" >n..</text>
+</g>
+<g >
+<title>std::string::_Rep::_S_create (1 samples, 1.12%)</title><rect x="10.0" y="341" width="13.3" height="15.0" fill="rgb(227,6,54)" rx="2" ry="2" />
+<text  x="13.00" y="351.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="142.6" y="469" width="13.2" height="15.0" fill="rgb(235,88,14)" rx="2" ry="2" />
+<text  x="145.58" y="479.5" ></text>
+</g>
+<g >
+<title>LogicalFontInstance::LogicalFontInstance (1 samples, 1.12%)</title><rect x="142.6" y="501" width="13.2" height="15.0" fill="rgb(229,62,50)" rx="2" ry="2" />
+<text  x="145.58" y="511.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="354.7" y="405" width="13.3" height="15.0" fill="rgb(254,160,15)" rx="2" ry="2" />
+<text  x="357.72" y="415.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="1123.7" y="405" width="13.3" height="15.0" fill="rgb(234,156,20)" rx="2" ry="2" />
+<text  x="1126.71" y="415.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="832.0" y="485" width="13.3" height="15.0" fill="rgb(215,18,13)" rx="2" ry="2" />
+<text  x="835.02" y="495.5" ></text>
+</g>
+<g >
+<title>_int_free (1 samples, 1.12%)</title><rect x="659.7" y="501" width="13.2" height="15.0" fill="rgb(233,29,21)" rx="2" ry="2" />
+<text  x="662.66" y="511.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="911.6" y="421" width="13.2" height="15.0" fill="rgb(251,91,21)" rx="2" ry="2" />
+<text  x="914.57" y="431.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="63.0" y="421" width="13.3" height="15.0" fill="rgb(227,22,30)" rx="2" ry="2" />
+<text  x="66.03" y="431.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="1030.9" y="501" width="13.3" height="15.0" fill="rgb(223,54,14)" rx="2" ry="2" />
+<text  x="1033.90" y="511.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="288.4" y="293" width="13.3" height="15.0" fill="rgb(211,46,10)" rx="2" ry="2" />
+<text  x="291.43" y="303.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="89.6" y="453" width="13.2" height="15.0" fill="rgb(236,130,18)" rx="2" ry="2" />
+<text  x="92.55" y="463.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (3 samples, 3.37%)</title><rect x="102.8" y="437" width="39.8" height="15.0" fill="rgb(227,63,3)" rx="2" ry="2" />
+<text  x="105.81" y="447.5" >han..</text>
+</g>
+<g >
+<title>SalUserEventList::DispatchUserEvents (1 samples, 1.12%)</title><rect x="527.1" y="277" width="13.2" height="15.0" fill="rgb(216,6,5)" rx="2" ry="2" />
+<text  x="530.08" y="287.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="1044.2" y="469" width="13.2" height="15.0" fill="rgb(209,130,37)" rx="2" ry="2" />
+<text  x="1047.16" y="479.5" ></text>
+</g>
+<g >
+<title>vtable for cppu::ImplInheritanceHelper&lt;SfxBaseController, cpo::view::XSelectionSupplier, com::sun::star::lang::XServiceInfo, com::sun::star::drawing::XDrawView, cpo::view::XSelectionChangeListener, cpo::view::XFormLayerAccess, com::sun::star::drawing::XSlideSorterSelectionSupplier&gt; (1 samples, 1.12%)</title><rect x="951.3" y="533" width="13.3" height="15.0" fill="rgb(212,210,2)" rx="2" ry="2" />
+<text  x="954.35" y="543.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="1163.5" y="357" width="13.2" height="15.0" fill="rgb(228,116,40)" rx="2" ry="2" />
+<text  x="1166.48" y="367.5" ></text>
+</g>
+<g >
+<title>sc::VectorContent::listenToSheet (1 samples, 1.12%)</title><rect x="1163.5" y="485" width="13.2" height="15.0" fill="rgb(237,79,21)" rx="2" ry="2" />
+<text  x="1166.48" y="495.5" ></text>
+</g>
+<g >
+<title>non-virtual thunk to cppu::WeakImplHelper&lt;com::sun::star::accessibility::XAccessibleEventListener&gt;::getTypes (2 samples, 2.25%)</title><rect x="792.2" y="533" width="26.6" height="15.0" fill="rgb(224,196,40)" rx="2" ry="2" />
+<text  x="795.25" y="543.5" >n..</text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="76.3" y="437" width="13.3" height="15.0" fill="rgb(238,140,22)" rx="2" ry="2" />
+<text  x="79.29" y="447.5" ></text>
+</g>
+<g >
+<title>_int_malloc (1 samples, 1.12%)</title><rect x="23.3" y="341" width="13.2" height="15.0" fill="rgb(215,22,46)" rx="2" ry="2" />
+<text  x="26.26" y="351.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="964.6" y="469" width="13.3" height="15.0" fill="rgb(234,95,10)" rx="2" ry="2" />
+<text  x="967.61" y="479.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="752.5" y="517" width="13.2" height="15.0" fill="rgb(253,108,13)" rx="2" ry="2" />
+<text  x="755.47" y="527.5" ></text>
+</g>
+<g >
+<title>Document::forkToSave (1 samples, 1.12%)</title><rect x="1110.4" y="469" width="13.3" height="15.0" fill="rgb(230,60,3)" rx="2" ry="2" />
+<text  x="1113.45" y="479.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (2 samples, 2.25%)</title><rect x="222.1" y="341" width="26.6" height="15.0" fill="rgb(213,111,44)" rx="2" ry="2" />
+<text  x="225.13" y="351.5" >d..</text>
+</g>
+<g >
+<title>configmgr::NodeMap::cloneInto (1 samples, 1.12%)</title><rect x="1083.9" y="517" width="13.3" height="15.0" fill="rgb(212,99,10)" rx="2" ry="2" />
+<text  x="1086.93" y="527.5" ></text>
+</g>
+<g >
+<title>cfree@GLIBC_2.2.5 (1 samples, 1.12%)</title><rect x="434.3" y="517" width="13.2" height="15.0" fill="rgb(209,124,35)" rx="2" ry="2" />
+<text  x="437.27" y="527.5" ></text>
+</g>
+<g >
+<title>osl_removeFile (1 samples, 1.12%)</title><rect x="1017.6" y="501" width="13.3" height="15.0" fill="rgb(209,211,30)" rx="2" ry="2" />
+<text  x="1020.64" y="511.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="208.9" y="469" width="13.2" height="15.0" fill="rgb(208,166,47)" rx="2" ry="2" />
+<text  x="211.88" y="479.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="792.2" y="453" width="13.3" height="15.0" fill="rgb(239,78,8)" rx="2" ry="2" />
+<text  x="795.25" y="463.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="726.0" y="501" width="13.2" height="15.0" fill="rgb(236,103,33)" rx="2" ry="2" />
+<text  x="728.96" y="511.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="1083.9" y="469" width="13.3" height="15.0" fill="rgb(238,182,5)" rx="2" ry="2" />
+<text  x="1086.93" y="479.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="832.0" y="453" width="13.3" height="15.0" fill="rgb(235,114,54)" rx="2" ry="2" />
+<text  x="835.02" y="463.5" ></text>
+</g>
+<g >
+<title>SvpSalYieldMutex::SvpSalYieldMutex (2 samples, 2.25%)</title><rect x="1057.4" y="517" width="26.5" height="15.0" fill="rgb(205,9,33)" rx="2" ry="2" />
+<text  x="1060.42" y="527.5" >S..</text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="726.0" y="453" width="13.2" height="15.0" fill="rgb(254,60,48)" rx="2" ry="2" />
+<text  x="728.96" y="463.5" ></text>
+</g>
+<g >
+<title>Document::renderTiles (1 samples, 1.12%)</title><rect x="1070.7" y="453" width="13.2" height="15.0" fill="rgb(233,180,1)" rx="2" ry="2" />
+<text  x="1073.67" y="463.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="712.7" y="501" width="13.3" height="15.0" fill="rgb(213,46,32)" rx="2" ry="2" />
+<text  x="715.70" y="511.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="169.1" y="405" width="13.3" height="15.0" fill="rgb(229,134,52)" rx="2" ry="2" />
+<text  x="172.10" y="415.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="1017.6" y="357" width="13.3" height="15.0" fill="rgb(230,30,25)" rx="2" ry="2" />
+<text  x="1020.64" y="367.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="182.4" y="437" width="13.2" height="15.0" fill="rgb(222,4,26)" rx="2" ry="2" />
+<text  x="185.36" y="447.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (3 samples, 3.37%)</title><rect x="301.7" y="293" width="39.8" height="15.0" fill="rgb(218,216,23)" rx="2" ry="2" />
+<text  x="304.69" y="303.5" >asm..</text>
+</g>
+<g >
+<title>__handle_mm_fault (2 samples, 2.25%)</title><rect x="924.8" y="453" width="26.5" height="15.0" fill="rgb(246,1,17)" rx="2" ry="2" />
+<text  x="927.83" y="463.5" >_..</text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="208.9" y="453" width="13.2" height="15.0" fill="rgb(220,58,21)" rx="2" ry="2" />
+<text  x="211.88" y="463.5" ></text>
+</g>
+<g >
+<title>_int_free_create_chunk (1 samples, 1.12%)</title><rect x="155.8" y="453" width="13.3" height="15.0" fill="rgb(213,48,0)" rx="2" ry="2" />
+<text  x="158.84" y="463.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="832.0" y="501" width="13.3" height="15.0" fill="rgb(216,186,52)" rx="2" ry="2" />
+<text  x="835.02" y="511.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="659.7" y="437" width="13.2" height="15.0" fill="rgb(226,205,13)" rx="2" ry="2" />
+<text  x="662.66" y="447.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="354.7" y="453" width="13.3" height="15.0" fill="rgb(249,226,5)" rx="2" ry="2" />
+<text  x="357.72" y="463.5" ></text>
+</g>
+<g >
+<title>ScBroadcastAreaSlotMachine::StartListeningArea (1 samples, 1.12%)</title><rect x="1163.5" y="453" width="13.2" height="15.0" fill="rgb(252,44,48)" rx="2" ry="2" />
+<text  x="1166.48" y="463.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="208.9" y="437" width="13.2" height="15.0" fill="rgb(237,50,32)" rx="2" ry="2" />
+<text  x="211.88" y="447.5" ></text>
+</g>
+<g >
+<title>vcl::Window::ImplSetClipFlagOverlapWindows (1 samples, 1.12%)</title><rect x="1123.7" y="517" width="13.3" height="15.0" fill="rgb(239,95,10)" rx="2" ry="2" />
+<text  x="1126.71" y="527.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="845.3" y="453" width="13.2" height="15.0" fill="rgb(217,96,50)" rx="2" ry="2" />
+<text  x="848.28" y="463.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (3 samples, 3.37%)</title><rect x="606.6" y="517" width="39.8" height="15.0" fill="rgb(236,161,36)" rx="2" ry="2" />
+<text  x="609.63" y="527.5" >asm..</text>
+</g>
+<g >
+<title>exc_page_fault (3 samples, 3.37%)</title><rect x="672.9" y="501" width="39.8" height="15.0" fill="rgb(252,152,5)" rx="2" ry="2" />
+<text  x="675.92" y="511.5" >exc..</text>
+</g>
+<g >
+<title>ScDocument::StartListeningArea (1 samples, 1.12%)</title><rect x="1163.5" y="469" width="13.2" height="15.0" fill="rgb(243,208,40)" rx="2" ry="2" />
+<text  x="1166.48" y="479.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="1110.4" y="357" width="13.3" height="15.0" fill="rgb(212,29,49)" rx="2" ry="2" />
+<text  x="1113.45" y="367.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="739.2" y="485" width="13.3" height="15.0" fill="rgb(247,161,8)" rx="2" ry="2" />
+<text  x="742.21" y="495.5" ></text>
+</g>
+<g >
+<title>osl_getCurrentSecurity (1 samples, 1.12%)</title><rect x="580.1" y="405" width="13.3" height="15.0" fill="rgb(242,18,25)" rx="2" ry="2" />
+<text  x="583.11" y="415.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="712.7" y="485" width="13.3" height="15.0" fill="rgb(238,108,25)" rx="2" ry="2" />
+<text  x="715.70" y="495.5" ></text>
+</g>
+<g >
+<title>do_wp_page (3 samples, 3.37%)</title><rect x="672.9" y="437" width="39.8" height="15.0" fill="rgb(213,198,0)" rx="2" ry="2" />
+<text  x="675.92" y="447.5" >do_..</text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="261.9" y="197" width="13.3" height="15.0" fill="rgb(241,217,18)" rx="2" ry="2" />
+<text  x="264.91" y="207.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="447.5" y="453" width="13.3" height="15.0" fill="rgb(224,43,26)" rx="2" ry="2" />
+<text  x="450.53" y="463.5" ></text>
+</g>
+<g >
+<title>soffice_main (1 samples, 1.12%)</title><rect x="527.1" y="389" width="13.2" height="15.0" fill="rgb(253,7,0)" rx="2" ry="2" />
+<text  x="530.08" y="399.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="76.3" y="469" width="13.3" height="15.0" fill="rgb(222,83,22)" rx="2" ry="2" />
+<text  x="79.29" y="479.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="1097.2" y="453" width="13.2" height="15.0" fill="rgb(212,210,53)" rx="2" ry="2" />
+<text  x="1100.19" y="463.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="1097.2" y="437" width="13.2" height="15.0" fill="rgb(228,63,5)" rx="2" ry="2" />
+<text  x="1100.19" y="447.5" ></text>
+</g>
+<g >
+<title>[libcairo-lo.so.2] (1 samples, 1.12%)</title><rect x="1004.4" y="501" width="13.2" height="15.0" fill="rgb(239,61,15)" rx="2" ry="2" />
+<text  x="1007.38" y="511.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="805.5" y="389" width="13.3" height="15.0" fill="rgb(210,110,53)" rx="2" ry="2" />
+<text  x="808.51" y="399.5" ></text>
+</g>
+<g >
+<title>FreetypeFontInstance::~FreetypeFontInstance (1 samples, 1.12%)</title><rect x="248.7" y="325" width="13.2" height="15.0" fill="rgb(230,23,21)" rx="2" ry="2" />
+<text  x="251.65" y="335.5" ></text>
+</g>
+<g >
+<title>sd::framework::ModuleController::~ModuleController (1 samples, 1.12%)</title><rect x="527.1" y="149" width="13.2" height="15.0" fill="rgb(248,175,36)" rx="2" ry="2" />
+<text  x="530.08" y="159.5" ></text>
+</g>
+<g >
+<title>cfree@GLIBC_2.2.5 (1 samples, 1.12%)</title><rect x="951.3" y="501" width="13.3" height="15.0" fill="rgb(228,140,7)" rx="2" ry="2" />
+<text  x="954.35" y="511.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="474.0" y="517" width="13.3" height="15.0" fill="rgb(223,78,46)" rx="2" ry="2" />
+<text  x="477.04" y="527.5" ></text>
+</g>
+<g >
+<title>do_wp_page (2 samples, 2.25%)</title><rect x="553.6" y="197" width="26.5" height="15.0" fill="rgb(209,107,52)" rx="2" ry="2" />
+<text  x="556.60" y="207.5" >d..</text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="513.8" y="277" width="13.3" height="15.0" fill="rgb(207,147,3)" rx="2" ry="2" />
+<text  x="516.82" y="287.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="765.7" y="469" width="13.3" height="15.0" fill="rgb(236,228,4)" rx="2" ry="2" />
+<text  x="768.73" y="479.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="341.5" y="293" width="13.2" height="15.0" fill="rgb(244,110,41)" rx="2" ry="2" />
+<text  x="344.46" y="303.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="593.4" y="181" width="13.2" height="15.0" fill="rgb(218,40,53)" rx="2" ry="2" />
+<text  x="596.37" y="191.5" ></text>
+</g>
+<g >
+<title>std::_Hashtable&lt;int, std::pair&lt;int const, fileaccess::TaskManager::TaskHandling&gt;, std::allocator&lt;std::pair&lt;int const, fileaccess::TaskManager::TaskHandling&gt; &gt;, std::__detail::_Select1st, std::equal_to&lt;int&gt;, std::hash&lt;int&gt;, std::__detail::_Mod_range_hashing, std::__detail::_Default_ranged_hash, std::__detail::_Prime_rehash_policy, std::__detail::_Hashtable_traits&lt;false, false, true&gt; &gt;::_M_rehash (1 samples, 1.12%)</title><rect x="818.8" y="533" width="13.2" height="15.0" fill="rgb(206,28,25)" rx="2" ry="2" />
+<text  x="821.76" y="543.5" ></text>
+</g>
+<g >
+<title>cfree@GLIBC_2.2.5 (3 samples, 3.37%)</title><rect x="368.0" y="501" width="39.8" height="15.0" fill="rgb(253,86,0)" rx="2" ry="2" />
+<text  x="370.98" y="511.5" >cfr..</text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="142.6" y="453" width="13.2" height="15.0" fill="rgb(216,56,44)" rx="2" ry="2" />
+<text  x="145.58" y="463.5" ></text>
+</g>
+<g >
+<title>forkCOKit (2 samples, 2.25%)</title><rect x="513.8" y="469" width="26.5" height="15.0" fill="rgb(208,87,11)" rx="2" ry="2" />
+<text  x="516.82" y="479.5" >f..</text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="1030.9" y="517" width="13.3" height="15.0" fill="rgb(253,3,1)" rx="2" ry="2" />
+<text  x="1033.90" y="527.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="779.0" y="469" width="13.2" height="15.0" fill="rgb(228,78,39)" rx="2" ry="2" />
+<text  x="781.99" y="479.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="460.8" y="437" width="13.2" height="15.0" fill="rgb(223,173,12)" rx="2" ry="2" />
+<text  x="463.79" y="447.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (3 samples, 3.37%)</title><rect x="672.9" y="469" width="39.8" height="15.0" fill="rgb(212,69,30)" rx="2" ry="2" />
+<text  x="675.92" y="479.5" >han..</text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="460.8" y="421" width="13.2" height="15.0" fill="rgb(230,62,13)" rx="2" ry="2" />
+<text  x="463.79" y="431.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="818.8" y="437" width="13.2" height="15.0" fill="rgb(226,0,9)" rx="2" ry="2" />
+<text  x="821.76" y="447.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="739.2" y="453" width="13.3" height="15.0" fill="rgb(246,94,45)" rx="2" ry="2" />
+<text  x="742.21" y="463.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="818.8" y="469" width="13.2" height="15.0" fill="rgb(245,195,34)" rx="2" ry="2" />
+<text  x="821.76" y="479.5" ></text>
+</g>
+<g >
+<title>cfree@GLIBC_2.2.5 (1 samples, 1.12%)</title><rect x="765.7" y="517" width="13.3" height="15.0" fill="rgb(219,78,19)" rx="2" ry="2" />
+<text  x="768.73" y="527.5" ></text>
+</g>
+<g >
+<title>std::_Hashtable&lt;GlyphBoundRectCacheKey, std::pair&lt;GlyphBoundRectCacheKey const, std::_List_iterator&lt;std::pair&lt;GlyphBoundRectCacheKey, basegfx::B2DRange&gt; &gt; &gt;, std::pmr::polymorphic_allocator&lt;std::pair&lt;GlyphBoundRectCacheKey const, std::_List_iterator&lt;std::pair&lt;GlyphBoundRectCacheKey, basegfx::B2DRange&gt; &gt; &gt; &gt;, std::__detail::_Select1st, std::equal_to&lt;GlyphBoundRectCacheKey&gt;, GlyphBoundRectCacheHash, std::__detail::_Mod_range_hashing, std::__detail::_Default_ranged_hash, std::__detail::_Prime_rehash_policy, std::__detail::_Hashtable_traits&lt;true, false, true&gt; &gt;::clear (1 samples, 1.12%)</title><rect x="261.9" y="309" width="13.3" height="15.0" fill="rgb(222,76,0)" rx="2" ry="2" />
+<text  x="264.91" y="319.5" ></text>
+</g>
+<g >
+<title>typelib_typedescription_newMIInterface (2 samples, 2.25%)</title><rect x="858.5" y="533" width="26.6" height="15.0" fill="rgb(245,131,19)" rx="2" ry="2" />
+<text  x="861.54" y="543.5" >t..</text>
+</g>
+<g >
+<title>forkit_main (7 samples, 7.87%)</title><rect x="513.8" y="485" width="92.8" height="15.0" fill="rgb(240,160,2)" rx="2" ry="2" />
+<text  x="516.82" y="495.5" >forkit_main</text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="434.3" y="373" width="13.2" height="15.0" fill="rgb(218,222,7)" rx="2" ry="2" />
+<text  x="437.27" y="383.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (2 samples, 2.25%)</title><rect x="977.9" y="405" width="26.5" height="15.0" fill="rgb(213,204,8)" rx="2" ry="2" />
+<text  x="980.87" y="415.5" >d..</text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="1176.7" y="501" width="13.3" height="15.0" fill="rgb(216,53,27)" rx="2" ry="2" />
+<text  x="1179.74" y="511.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="474.0" y="437" width="13.3" height="15.0" fill="rgb(211,72,52)" rx="2" ry="2" />
+<text  x="477.04" y="447.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="805.5" y="405" width="13.3" height="15.0" fill="rgb(229,100,26)" rx="2" ry="2" />
+<text  x="808.51" y="415.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="182.4" y="389" width="13.2" height="15.0" fill="rgb(221,102,38)" rx="2" ry="2" />
+<text  x="185.36" y="399.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="36.5" y="309" width="13.3" height="15.0" fill="rgb(222,107,7)" rx="2" ry="2" />
+<text  x="39.52" y="319.5" ></text>
+</g>
+<g >
+<title>_int_free (3 samples, 3.37%)</title><rect x="102.8" y="501" width="39.8" height="15.0" fill="rgb(223,122,52)" rx="2" ry="2" />
+<text  x="105.81" y="511.5" >_in..</text>
+</g>
+<g >
+<title>cppu::OPropertyArrayHelper::init (1 samples, 1.12%)</title><rect x="951.3" y="517" width="13.3" height="15.0" fill="rgb(232,201,25)" rx="2" ry="2" />
+<text  x="954.35" y="527.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="407.8" y="421" width="13.2" height="15.0" fill="rgb(254,171,43)" rx="2" ry="2" />
+<text  x="410.75" y="431.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="1070.7" y="341" width="13.2" height="15.0" fill="rgb(234,55,45)" rx="2" ry="2" />
+<text  x="1073.67" y="351.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="739.2" y="437" width="13.3" height="15.0" fill="rgb(211,201,30)" rx="2" ry="2" />
+<text  x="742.21" y="447.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="142.6" y="405" width="13.2" height="15.0" fill="rgb(240,199,11)" rx="2" ry="2" />
+<text  x="145.58" y="415.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="1017.6" y="325" width="13.3" height="15.0" fill="rgb(223,35,24)" rx="2" ry="2" />
+<text  x="1020.64" y="335.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (2 samples, 2.25%)</title><rect x="858.5" y="485" width="26.6" height="15.0" fill="rgb(226,22,30)" rx="2" ry="2" />
+<text  x="861.54" y="495.5" >d..</text>
+</g>
+<g >
+<title>asm_exc_page_fault (3 samples, 3.37%)</title><rect x="368.0" y="469" width="39.8" height="15.0" fill="rgb(230,27,54)" rx="2" ry="2" />
+<text  x="370.98" y="479.5" >asm..</text>
+</g>
+<g >
+<title>void std::__merge_adaptive&lt;__gnu_cxx::__normal_iterator&lt;(anonymous namespace)::ParagraphImage*, std::vector&lt;(anonymous namespace)::ParagraphImage, std::allocator&lt;(anonymous namespace)::ParagraphImage&gt; &gt; &gt;, long, (anonymous namespace)::ParagraphImage*, __gnu_cxx::__ops::_Iter_comp_iter&lt;std::ranges::__detail::__make_comp_proj&lt;std::ranges::less, int (anonymous namespace)::ParagraphImage::*&gt; (1 samples, 1.12%)</title><rect x="500.6" y="517" width="13.2" height="15.0" fill="rgb(207,180,23)" rx="2" ry="2" />
+<text  x="503.56" y="527.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="487.3" y="373" width="13.3" height="15.0" fill="rgb(220,157,2)" rx="2" ry="2" />
+<text  x="490.30" y="383.5" ></text>
+</g>
+<g >
+<title>_int_free_merge_chunk (1 samples, 1.12%)</title><rect x="1137.0" y="421" width="13.2" height="15.0" fill="rgb(223,111,41)" rx="2" ry="2" />
+<text  x="1139.97" y="431.5" ></text>
+</g>
+<g >
+<title>vcl::font::PhysicalFontFace::CreateFontSubset (1 samples, 1.12%)</title><rect x="1137.0" y="517" width="13.2" height="15.0" fill="rgb(237,30,2)" rx="2" ry="2" />
+<text  x="1139.97" y="527.5" ></text>
+</g>
+<g >
+<title>std::basic_string&lt;char, std::char_traits&lt;char&gt;, std::allocator&lt;char&gt; &gt;::basic_string&lt;std::allocator&lt;char&gt; &gt; (1 samples, 1.12%)</title><rect x="10.0" y="373" width="13.3" height="15.0" fill="rgb(235,125,42)" rx="2" ry="2" />
+<text  x="13.00" y="383.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="1137.0" y="309" width="13.2" height="15.0" fill="rgb(240,97,33)" rx="2" ry="2" />
+<text  x="1139.97" y="319.5" ></text>
+</g>
+<g >
+<title>__memset_avx2_unaligned_erms (2 samples, 2.25%)</title><rect x="977.9" y="453" width="26.5" height="15.0" fill="rgb(206,199,11)" rx="2" ry="2" />
+<text  x="980.87" y="463.5" >_..</text>
+</g>
+<g >
+<title>cfree@GLIBC_2.2.5 (1 samples, 1.12%)</title><rect x="779.0" y="517" width="13.2" height="15.0" fill="rgb(225,118,29)" rx="2" ry="2" />
+<text  x="781.99" y="527.5" ></text>
+</g>
+<g >
+<title>char* std::string::_S_construct&lt;char const*&gt; (1 samples, 1.12%)</title><rect x="10.0" y="357" width="13.3" height="15.0" fill="rgb(235,41,44)" rx="2" ry="2" />
+<text  x="13.00" y="367.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="421.0" y="389" width="13.3" height="15.0" fill="rgb(207,118,3)" rx="2" ry="2" />
+<text  x="424.01" y="399.5" ></text>
+</g>
+<g >
+<title>cfree@GLIBC_2.2.5 (1 samples, 1.12%)</title><rect x="659.7" y="517" width="13.2" height="15.0" fill="rgb(234,103,17)" rx="2" ry="2" />
+<text  x="662.66" y="527.5" ></text>
+</g>
+<g >
+<title>ImplFontCache::CacheGlyphBoundRect (3 samples, 3.37%)</title><rect x="142.6" y="517" width="39.8" height="15.0" fill="rgb(212,63,46)" rx="2" ry="2" />
+<text  x="145.58" y="527.5" >Imp..</text>
+</g>
+<g >
+<title>startMainLoop (1 samples, 1.12%)</title><rect x="527.1" y="421" width="13.2" height="15.0" fill="rgb(233,72,34)" rx="2" ry="2" />
+<text  x="530.08" y="431.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="500.6" y="389" width="13.2" height="15.0" fill="rgb(245,126,35)" rx="2" ry="2" />
+<text  x="503.56" y="399.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="23.3" y="309" width="13.2" height="15.0" fill="rgb(244,63,8)" rx="2" ry="2" />
+<text  x="26.26" y="319.5" ></text>
+</g>
+<g >
+<title>std::_Hashtable&lt;long, std::pair&lt;long const, std::shared_ptr&lt;FreetypeFontInfo&gt; &gt;, std::allocator&lt;std::pair&lt;long const, std::shared_ptr&lt;FreetypeFontInfo&gt; &gt; &gt;, std::__detail::_Select1st, std::equal_to&lt;long&gt;, std::hash&lt;long&gt;, std::__detail::_Mod_range_hashing, std::__detail::_Default_ranged_hash, std::__detail::_Prime_rehash_policy, std::__detail::_Hashtable_traits&lt;false, false, true&gt; &gt;::_M_rehash (1 samples, 1.12%)</title><rect x="169.1" y="501" width="13.3" height="15.0" fill="rgb(232,224,7)" rx="2" ry="2" />
+<text  x="172.10" y="511.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="1163.5" y="389" width="13.2" height="15.0" fill="rgb(211,189,44)" rx="2" ry="2" />
+<text  x="1166.48" y="399.5" ></text>
+</g>
+<g >
+<title>StreamSocket::resetHandler (1 samples, 1.12%)</title><rect x="1110.4" y="437" width="13.3" height="15.0" fill="rgb(229,205,45)" rx="2" ry="2" />
+<text  x="1113.45" y="447.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="792.2" y="373" width="13.3" height="15.0" fill="rgb(217,89,31)" rx="2" ry="2" />
+<text  x="795.25" y="383.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (3 samples, 3.37%)</title><rect x="368.0" y="453" width="39.8" height="15.0" fill="rgb(229,65,8)" rx="2" ry="2" />
+<text  x="370.98" y="463.5" >exc..</text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="341.5" y="229" width="13.2" height="15.0" fill="rgb(252,24,52)" rx="2" ry="2" />
+<text  x="344.46" y="239.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (2 samples, 2.25%)</title><rect x="924.8" y="501" width="26.5" height="15.0" fill="rgb(217,182,24)" rx="2" ry="2" />
+<text  x="927.83" y="511.5" >e..</text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="818.8" y="453" width="13.2" height="15.0" fill="rgb(225,118,26)" rx="2" ry="2" />
+<text  x="821.76" y="463.5" ></text>
+</g>
+<g >
+<title>__libc_fork (1 samples, 1.12%)</title><rect x="354.7" y="469" width="13.3" height="15.0" fill="rgb(246,118,37)" rx="2" ry="2" />
+<text  x="357.72" y="479.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="818.8" y="501" width="13.2" height="15.0" fill="rgb(243,150,31)" rx="2" ry="2" />
+<text  x="821.76" y="511.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="487.3" y="405" width="13.3" height="15.0" fill="rgb(212,118,4)" rx="2" ry="2" />
+<text  x="490.30" y="415.5" ></text>
+</g>
+<g >
+<title>cfree@GLIBC_2.2.5 (1 samples, 1.12%)</title><rect x="248.7" y="261" width="13.2" height="15.0" fill="rgb(247,86,52)" rx="2" ry="2" />
+<text  x="251.65" y="271.5" ></text>
+</g>
+<g >
+<title>SvpSalVirtualDevice::SetSize (2 samples, 2.25%)</title><rect x="977.9" y="517" width="26.5" height="15.0" fill="rgb(210,31,16)" rx="2" ry="2" />
+<text  x="980.87" y="527.5" >S..</text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="248.7" y="149" width="13.2" height="15.0" fill="rgb(215,185,7)" rx="2" ry="2" />
+<text  x="251.65" y="159.5" ></text>
+</g>
+<g >
+<title>configmgr::RootAccess::commitChanges (2 samples, 2.25%)</title><rect x="553.6" y="325" width="26.5" height="15.0" fill="rgb(231,205,6)" rx="2" ry="2" />
+<text  x="556.60" y="335.5" >c..</text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="182.4" y="405" width="13.2" height="15.0" fill="rgb(231,93,3)" rx="2" ry="2" />
+<text  x="185.36" y="415.5" ></text>
+</g>
+<g >
+<title>std::_Rb_tree&lt;rtl::OUString, rtl::OUString, std::_Identity&lt;rtl::OUString&gt;, std::less&lt;rtl::OUString&gt;, std::allocator&lt;rtl::OUString&gt; &gt;::_M_erase (1 samples, 1.12%)</title><rect x="832.0" y="533" width="13.3" height="15.0" fill="rgb(248,96,27)" rx="2" ry="2" />
+<text  x="835.02" y="543.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="1083.9" y="437" width="13.3" height="15.0" fill="rgb(246,189,38)" rx="2" ry="2" />
+<text  x="1086.93" y="447.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="354.7" y="437" width="13.3" height="15.0" fill="rgb(252,67,25)" rx="2" ry="2" />
+<text  x="357.72" y="447.5" ></text>
+</g>
+<g >
+<title>kitbgsv (5 samples, 5.62%)</title><rect x="964.6" y="549" width="66.3" height="15.0" fill="rgb(249,145,0)" rx="2" ry="2" />
+<text  x="967.61" y="559.5" >kitbgsv</text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="1030.9" y="437" width="13.3" height="15.0" fill="rgb(230,33,49)" rx="2" ry="2" />
+<text  x="1033.90" y="447.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="540.3" y="389" width="13.3" height="15.0" fill="rgb(214,22,41)" rx="2" ry="2" />
+<text  x="543.34" y="399.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="275.2" y="229" width="13.2" height="15.0" fill="rgb(236,75,30)" rx="2" ry="2" />
+<text  x="278.17" y="239.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="898.3" y="405" width="13.3" height="15.0" fill="rgb(238,179,9)" rx="2" ry="2" />
+<text  x="901.31" y="415.5" ></text>
+</g>
+<g >
+<title>cfree@GLIBC_2.2.5 (1 samples, 1.12%)</title><rect x="182.4" y="485" width="13.2" height="15.0" fill="rgb(223,133,40)" rx="2" ry="2" />
+<text  x="185.36" y="495.5" ></text>
+</g>
+<g >
+<title>FT_List_Find (1 samples, 1.12%)</title><rect x="169.1" y="469" width="13.3" height="15.0" fill="rgb(240,21,40)" rx="2" ry="2" />
+<text  x="172.10" y="479.5" ></text>
+</g>
+<g >
+<title>coolwsd (3 samples, 3.37%)</title><rect x="10.0" y="549" width="39.8" height="15.0" fill="rgb(252,151,23)" rx="2" ry="2" />
+<text  x="13.00" y="559.5" >coo..</text>
+</g>
+<g >
+<title>operator new (1 samples, 1.12%)</title><rect x="10.0" y="325" width="13.3" height="15.0" fill="rgb(230,117,34)" rx="2" ry="2" />
+<text  x="13.00" y="335.5" ></text>
+</g>
+<g >
+<title>_int_free_create_chunk (1 samples, 1.12%)</title><rect x="1137.0" y="405" width="13.2" height="15.0" fill="rgb(217,164,10)" rx="2" ry="2" />
+<text  x="1139.97" y="415.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="726.0" y="469" width="13.2" height="15.0" fill="rgb(242,45,8)" rx="2" ry="2" />
+<text  x="728.96" y="479.5" ></text>
+</g>
+<g >
+<title>malloc (1 samples, 1.12%)</title><rect x="23.3" y="357" width="13.2" height="15.0" fill="rgb(247,64,32)" rx="2" ry="2" />
+<text  x="26.26" y="367.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (2 samples, 2.25%)</title><rect x="924.8" y="485" width="26.5" height="15.0" fill="rgb(206,90,36)" rx="2" ry="2" />
+<text  x="927.83" y="495.5" >d..</text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="527.1" y="85" width="13.2" height="15.0" fill="rgb(237,44,32)" rx="2" ry="2" />
+<text  x="530.08" y="95.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="1030.9" y="453" width="13.3" height="15.0" fill="rgb(227,83,29)" rx="2" ry="2" />
+<text  x="1033.90" y="463.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="1017.6" y="293" width="13.3" height="15.0" fill="rgb(218,120,44)" rx="2" ry="2" />
+<text  x="1020.64" y="303.5" ></text>
+</g>
+<g >
+<title>pixman_image_create_bits (1 samples, 1.12%)</title><rect x="1004.4" y="485" width="13.2" height="15.0" fill="rgb(252,14,48)" rx="2" ry="2" />
+<text  x="1007.38" y="495.5" ></text>
+</g>
+<g >
+<title>std::__detail::_Map_base&lt;rtl::OUString, std::pair&lt;rtl::OUString const, std::unique_ptr&lt;vcl::font::PhysicalFontFamily, std::default_delete&lt;vcl::font::PhysicalFontFamily&gt; &gt; &gt;, std::allocator&lt;std::pair&lt;rtl::OUString const, std::unique_ptr&lt;vcl::font::PhysicalFontFamily, std::default_delete&lt;vcl::font::PhysicalFontFamily&gt; &gt; &gt; &gt;, std::__detail::_Select1st, std::equal_to&lt;rtl::OUString&gt;, std::hash&lt;rtl::OUString&gt;, std::__detail::_Mod_range_hashing, std::__detail::_Default_ranged_hash, std::__detail::_Prime_rehash_policy, std::__detail::_Hashtable_traits&lt;true, false, true&gt;, true&gt;::operator[] (1 samples, 1.12%)</title><rect x="63.0" y="517" width="13.3" height="15.0" fill="rgb(237,55,3)" rx="2" ry="2" />
+<text  x="66.03" y="527.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="261.9" y="261" width="13.3" height="15.0" fill="rgb(247,91,51)" rx="2" ry="2" />
+<text  x="264.91" y="271.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="580.1" y="341" width="13.3" height="15.0" fill="rgb(212,9,37)" rx="2" ry="2" />
+<text  x="583.11" y="351.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="1176.7" y="453" width="13.3" height="15.0" fill="rgb(248,208,0)" rx="2" ry="2" />
+<text  x="1179.74" y="463.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="63.0" y="437" width="13.3" height="15.0" fill="rgb(231,171,23)" rx="2" ry="2" />
+<text  x="66.03" y="447.5" ></text>
+</g>
+<g >
+<title>vcl::font::PhysicalFontCollection::Clear (4 samples, 4.49%)</title><rect x="301.7" y="357" width="53.0" height="15.0" fill="rgb(224,106,4)" rx="2" ry="2" />
+<text  x="304.69" y="367.5" >vcl::..</text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="354.7" y="421" width="13.3" height="15.0" fill="rgb(244,87,27)" rx="2" ry="2" />
+<text  x="357.72" y="431.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="527.1" y="101" width="13.2" height="15.0" fill="rgb(248,124,15)" rx="2" ry="2" />
+<text  x="530.08" y="111.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="818.8" y="485" width="13.2" height="15.0" fill="rgb(251,70,47)" rx="2" ry="2" />
+<text  x="821.76" y="495.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="195.6" y="389" width="13.3" height="15.0" fill="rgb(236,211,16)" rx="2" ry="2" />
+<text  x="198.62" y="399.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="964.6" y="453" width="13.3" height="15.0" fill="rgb(249,39,33)" rx="2" ry="2" />
+<text  x="967.61" y="463.5" ></text>
+</g>
+<g >
+<title>_int_free (1 samples, 1.12%)</title><rect x="805.5" y="469" width="13.3" height="15.0" fill="rgb(237,220,19)" rx="2" ry="2" />
+<text  x="808.51" y="479.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="580.1" y="293" width="13.3" height="15.0" fill="rgb(228,199,48)" rx="2" ry="2" />
+<text  x="583.11" y="303.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="49.8" y="453" width="13.2" height="15.0" fill="rgb(251,162,30)" rx="2" ry="2" />
+<text  x="52.78" y="463.5" ></text>
+</g>
+<g >
+<title>do_wp_page (2 samples, 2.25%)</title><rect x="924.8" y="437" width="26.5" height="15.0" fill="rgb(223,15,22)" rx="2" ry="2" />
+<text  x="927.83" y="447.5" >d..</text>
+</g>
+<g >
+<title>cfree@GLIBC_2.2.5 (1 samples, 1.12%)</title><rect x="261.9" y="293" width="13.3" height="15.0" fill="rgb(246,40,24)" rx="2" ry="2" />
+<text  x="264.91" y="303.5" ></text>
+</g>
+<g >
+<title>pixman_image_create_bits (2 samples, 2.25%)</title><rect x="977.9" y="469" width="26.5" height="15.0" fill="rgb(250,184,30)" rx="2" ry="2" />
+<text  x="980.87" y="479.5" >p..</text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="792.2" y="421" width="13.3" height="15.0" fill="rgb(208,108,18)" rx="2" ry="2" />
+<text  x="795.25" y="431.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="10.0" y="293" width="13.3" height="15.0" fill="rgb(234,47,22)" rx="2" ry="2" />
+<text  x="13.00" y="303.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="1150.2" y="517" width="13.3" height="15.0" fill="rgb(229,31,8)" rx="2" ry="2" />
+<text  x="1153.22" y="527.5" ></text>
+</g>
+<g >
+<title>OutputDevice::GetFontFaceCollectionCount (1 samples, 1.12%)</title><rect x="49.8" y="517" width="13.2" height="15.0" fill="rgb(208,84,10)" rx="2" ry="2" />
+<text  x="52.78" y="527.5" ></text>
+</g>
+<g >
+<title>__add_to_environ (1 samples, 1.12%)</title><rect x="36.5" y="421" width="13.3" height="15.0" fill="rgb(219,42,35)" rx="2" ry="2" />
+<text  x="39.52" y="431.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="36.5" y="373" width="13.3" height="15.0" fill="rgb(220,85,21)" rx="2" ry="2" />
+<text  x="39.52" y="383.5" ></text>
+</g>
+<g >
+<title>oslFileError (anonymous namespace)::getSystemPathFromFileUrl&lt;rtl::OString&gt; (1 samples, 1.12%)</title><rect x="1017.6" y="453" width="13.3" height="15.0" fill="rgb(207,59,45)" rx="2" ry="2" />
+<text  x="1020.64" y="463.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="208.9" y="485" width="13.2" height="15.0" fill="rgb(217,80,21)" rx="2" ry="2" />
+<text  x="211.88" y="495.5" ></text>
+</g>
+<g >
+<title>[unknown] (8 samples, 8.99%)</title><rect x="1044.2" y="533" width="106.0" height="15.0" fill="rgb(208,120,11)" rx="2" ry="2" />
+<text  x="1047.16" y="543.5" >[unknown]</text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="964.6" y="421" width="13.3" height="15.0" fill="rgb(223,15,20)" rx="2" ry="2" />
+<text  x="967.61" y="431.5" ></text>
+</g>
+<g >
+<title>ImplWindowFrameProc (1 samples, 1.12%)</title><rect x="527.1" y="245" width="13.2" height="15.0" fill="rgb(245,151,11)" rx="2" ry="2" />
+<text  x="530.08" y="255.5" ></text>
+</g>
+<g >
+<title>[unknown] (4 samples, 4.49%)</title><rect x="977.9" y="533" width="53.0" height="15.0" fill="rgb(254,130,8)" rx="2" ry="2" />
+<text  x="980.87" y="543.5" >[unkn..</text>
+</g>
+<g >
+<title>getpwuid_r@@GLIBC_2.2.5 (1 samples, 1.12%)</title><rect x="580.1" y="389" width="13.3" height="15.0" fill="rgb(250,202,48)" rx="2" ry="2" />
+<text  x="583.11" y="399.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="1083.9" y="421" width="13.3" height="15.0" fill="rgb(253,83,14)" rx="2" ry="2" />
+<text  x="1086.93" y="431.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="1004.4" y="389" width="13.2" height="15.0" fill="rgb(213,39,31)" rx="2" ry="2" />
+<text  x="1007.38" y="399.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="23.3" y="261" width="13.2" height="15.0" fill="rgb(248,3,11)" rx="2" ry="2" />
+<text  x="26.26" y="271.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="434.3" y="405" width="13.2" height="15.0" fill="rgb(238,21,8)" rx="2" ry="2" />
+<text  x="437.27" y="415.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="23.3" y="293" width="13.2" height="15.0" fill="rgb(254,95,39)" rx="2" ry="2" />
+<text  x="26.26" y="303.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="885.1" y="453" width="13.2" height="15.0" fill="rgb(221,173,3)" rx="2" ry="2" />
+<text  x="888.06" y="463.5" ></text>
+</g>
+<g >
+<title>_start (7 samples, 7.87%)</title><rect x="513.8" y="533" width="92.8" height="15.0" fill="rgb(230,203,42)" rx="2" ry="2" />
+<text  x="516.82" y="543.5" >_start</text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="911.6" y="437" width="13.2" height="15.0" fill="rgb(213,56,25)" rx="2" ry="2" />
+<text  x="914.57" y="447.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="527.1" y="69" width="13.2" height="15.0" fill="rgb(225,167,45)" rx="2" ry="2" />
+<text  x="530.08" y="79.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="1044.2" y="389" width="13.2" height="15.0" fill="rgb(231,14,51)" rx="2" ry="2" />
+<text  x="1047.16" y="399.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="964.6" y="437" width="13.3" height="15.0" fill="rgb(235,43,53)" rx="2" ry="2" />
+<text  x="967.61" y="447.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="1123.7" y="373" width="13.3" height="15.0" fill="rgb(208,90,9)" rx="2" ry="2" />
+<text  x="1126.71" y="383.5" ></text>
+</g>
+<g >
+<title>SvxAutoCorrCfg::ReloadPaths (1 samples, 1.12%)</title><rect x="513.8" y="389" width="13.3" height="15.0" fill="rgb(227,58,0)" rx="2" ry="2" />
+<text  x="516.82" y="399.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="76.3" y="421" width="13.3" height="15.0" fill="rgb(205,49,9)" rx="2" ry="2" />
+<text  x="79.29" y="431.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="739.2" y="469" width="13.3" height="15.0" fill="rgb(230,164,12)" rx="2" ry="2" />
+<text  x="742.21" y="479.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="89.6" y="517" width="13.2" height="15.0" fill="rgb(232,211,20)" rx="2" ry="2" />
+<text  x="92.55" y="527.5" ></text>
+</g>
+<g >
+<title>Application::Execute (1 samples, 1.12%)</title><rect x="527.1" y="341" width="13.2" height="15.0" fill="rgb(220,160,44)" rx="2" ry="2" />
+<text  x="530.08" y="351.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="951.3" y="421" width="13.3" height="15.0" fill="rgb(244,194,8)" rx="2" ry="2" />
+<text  x="954.35" y="431.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="288.4" y="277" width="13.3" height="15.0" fill="rgb(254,101,23)" rx="2" ry="2" />
+<text  x="291.43" y="287.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="792.2" y="437" width="13.3" height="15.0" fill="rgb(222,85,0)" rx="2" ry="2" />
+<text  x="795.25" y="447.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (2 samples, 2.25%)</title><rect x="222.1" y="325" width="26.6" height="15.0" fill="rgb(222,200,2)" rx="2" ry="2" />
+<text  x="225.13" y="335.5" >h..</text>
+</g>
+<g >
+<title>cfree@GLIBC_2.2.5 (3 samples, 3.37%)</title><rect x="301.7" y="325" width="39.8" height="15.0" fill="rgb(254,28,16)" rx="2" ry="2" />
+<text  x="304.69" y="335.5" >cfr..</text>
+</g>
+<g >
+<title>std::string::append (1 samples, 1.12%)</title><rect x="1057.4" y="405" width="13.3" height="15.0" fill="rgb(227,153,14)" rx="2" ry="2" />
+<text  x="1060.42" y="415.5" ></text>
+</g>
+<g >
+<title>__add_to_environ (1 samples, 1.12%)</title><rect x="23.3" y="389" width="13.2" height="15.0" fill="rgb(251,148,40)" rx="2" ry="2" />
+<text  x="26.26" y="399.5" ></text>
+</g>
+<g >
+<title>FT_Done_Size (1 samples, 1.12%)</title><rect x="275.2" y="261" width="13.2" height="15.0" fill="rgb(205,73,27)" rx="2" ry="2" />
+<text  x="278.17" y="271.5" ></text>
+</g>
+<g >
+<title>std::string::assign (1 samples, 1.12%)</title><rect x="1110.4" y="517" width="13.3" height="15.0" fill="rgb(218,198,34)" rx="2" ry="2" />
+<text  x="1113.45" y="527.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="49.8" y="421" width="13.2" height="15.0" fill="rgb(247,24,40)" rx="2" ry="2" />
+<text  x="52.78" y="431.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="142.6" y="485" width="13.2" height="15.0" fill="rgb(240,165,49)" rx="2" ry="2" />
+<text  x="145.58" y="495.5" ></text>
+</g>
+<g >
+<title>FreetypeFontInstance::~FreetypeFontInstance (1 samples, 1.12%)</title><rect x="275.2" y="309" width="13.2" height="15.0" fill="rgb(236,227,30)" rx="2" ry="2" />
+<text  x="278.17" y="319.5" ></text>
+</g>
+<g >
+<title>rtl_string_new_WithLength (1 samples, 1.12%)</title><rect x="1017.6" y="437" width="13.3" height="15.0" fill="rgb(205,184,8)" rx="2" ry="2" />
+<text  x="1020.64" y="447.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="885.1" y="469" width="13.2" height="15.0" fill="rgb(217,99,21)" rx="2" ry="2" />
+<text  x="888.06" y="479.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="407.8" y="469" width="13.2" height="15.0" fill="rgb(228,123,22)" rx="2" ry="2" />
+<text  x="410.75" y="479.5" ></text>
+</g>
+<g >
+<title>_int_free_merge_chunk (1 samples, 1.12%)</title><rect x="155.8" y="469" width="13.3" height="15.0" fill="rgb(219,177,1)" rx="2" ry="2" />
+<text  x="158.84" y="479.5" ></text>
+</g>
+<g >
+<title>__libc_start_main@@GLIBC_2.34 (11 samples, 12.36%)</title><rect x="222.1" y="517" width="145.9" height="15.0" fill="rgb(238,182,45)" rx="2" ry="2" />
+<text  x="225.13" y="527.5" >__libc_start_main@..</text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="460.8" y="405" width="13.2" height="15.0" fill="rgb(247,104,14)" rx="2" ry="2" />
+<text  x="463.79" y="415.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="487.3" y="357" width="13.3" height="15.0" fill="rgb(225,140,51)" rx="2" ry="2" />
+<text  x="490.30" y="367.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="1057.4" y="357" width="13.3" height="15.0" fill="rgb(213,81,8)" rx="2" ry="2" />
+<text  x="1060.42" y="367.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (3 samples, 3.37%)</title><rect x="301.7" y="245" width="39.8" height="15.0" fill="rgb(227,213,13)" rx="2" ry="2" />
+<text  x="304.69" y="255.5" >han..</text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="474.0" y="469" width="13.3" height="15.0" fill="rgb(228,178,46)" rx="2" ry="2" />
+<text  x="477.04" y="479.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="1097.2" y="469" width="13.2" height="15.0" fill="rgb(220,27,7)" rx="2" ry="2" />
+<text  x="1100.19" y="479.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="951.3" y="469" width="13.3" height="15.0" fill="rgb(223,71,41)" rx="2" ry="2" />
+<text  x="954.35" y="479.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="288.4" y="309" width="13.3" height="15.0" fill="rgb(245,127,45)" rx="2" ry="2" />
+<text  x="291.43" y="319.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="646.4" y="453" width="13.3" height="15.0" fill="rgb(237,148,6)" rx="2" ry="2" />
+<text  x="649.40" y="463.5" ></text>
+</g>
+<g >
+<title>LanguageTag::registerImpl (1 samples, 1.12%)</title><rect x="593.4" y="277" width="13.2" height="15.0" fill="rgb(234,163,47)" rx="2" ry="2" />
+<text  x="596.37" y="287.5" ></text>
+</g>
+<g >
+<title>std::__detail::_MakeUniq&lt;Watchdog&gt;::__single_object std::make_unique&lt;Watchdog&gt; (2 samples, 2.25%)</title><rect x="222.1" y="453" width="26.6" height="15.0" fill="rgb(216,150,19)" rx="2" ry="2" />
+<text  x="225.13" y="463.5" >s..</text>
+</g>
+<g >
+<title>all (89 samples, 100%)</title><rect x="10.0" y="565" width="1180.0" height="15.0" fill="rgb(232,44,38)" rx="2" ry="2" />
+<text  x="13.00" y="575.5" ></text>
+</g>
+<g >
+<title>utl::Bootstrap::Impl::initUserInstallationData (1 samples, 1.12%)</title><rect x="487.3" y="517" width="13.3" height="15.0" fill="rgb(210,151,40)" rx="2" ry="2" />
+<text  x="490.30" y="527.5" ></text>
+</g>
+<g >
+<title>__libc_start_main@@GLIBC_2.34 (7 samples, 7.87%)</title><rect x="513.8" y="517" width="92.8" height="15.0" fill="rgb(250,142,22)" rx="2" ry="2" />
+<text  x="516.82" y="527.5" >__libc_star..</text>
+</g>
+<g >
+<title>_int_free (1 samples, 1.12%)</title><rect x="63.0" y="485" width="13.3" height="15.0" fill="rgb(216,5,15)" rx="2" ry="2" />
+<text  x="66.03" y="495.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="447.5" y="437" width="13.3" height="15.0" fill="rgb(206,165,25)" rx="2" ry="2" />
+<text  x="450.53" y="447.5" ></text>
+</g>
+<g >
+<title>configmgr::Access::~Access (3 samples, 3.37%)</title><rect x="672.9" y="533" width="39.8" height="15.0" fill="rgb(249,158,20)" rx="2" ry="2" />
+<text  x="675.92" y="543.5" >con..</text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="527.1" y="117" width="13.2" height="15.0" fill="rgb(247,184,21)" rx="2" ry="2" />
+<text  x="530.08" y="127.5" ></text>
+</g>
+<g >
+<title>addOrganizationPath (3 samples, 3.37%)</title><rect x="368.0" y="533" width="39.8" height="15.0" fill="rgb(237,118,36)" rx="2" ry="2" />
+<text  x="370.98" y="543.5" >add..</text>
+</g>
+<g >
+<title>do_wp_page (3 samples, 3.37%)</title><rect x="301.7" y="213" width="39.8" height="15.0" fill="rgb(219,72,27)" rx="2" ry="2" />
+<text  x="304.69" y="223.5" >do_..</text>
+</g>
+<g >
+<title>lo_initialize (1 samples, 1.12%)</title><rect x="513.8" y="405" width="13.3" height="15.0" fill="rgb(233,165,36)" rx="2" ry="2" />
+<text  x="516.82" y="415.5" ></text>
+</g>
+<g >
+<title>_int_free (1 samples, 1.12%)</title><rect x="248.7" y="245" width="13.2" height="15.0" fill="rgb(206,31,5)" rx="2" ry="2" />
+<text  x="251.65" y="255.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="1176.7" y="437" width="13.3" height="15.0" fill="rgb(246,40,23)" rx="2" ry="2" />
+<text  x="1179.74" y="447.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="845.3" y="437" width="13.2" height="15.0" fill="rgb(229,86,17)" rx="2" ry="2" />
+<text  x="848.28" y="447.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="169.1" y="453" width="13.3" height="15.0" fill="rgb(239,69,7)" rx="2" ry="2" />
+<text  x="172.10" y="463.5" ></text>
+</g>
+<g >
+<title>std::_Rb_tree&lt;rtl::OUString, rtl::OUString, std::_Identity&lt;rtl::OUString&gt;, std::less&lt;rtl::OUString&gt;, std::allocator&lt;rtl::OUString&gt; &gt;::_M_erase (1 samples, 1.12%)</title><rect x="1097.2" y="517" width="13.2" height="15.0" fill="rgb(246,132,18)" rx="2" ry="2" />
+<text  x="1100.19" y="527.5" ></text>
+</g>
+<g >
+<title>__handle_mm_fault (2 samples, 2.25%)</title><rect x="977.9" y="373" width="26.5" height="15.0" fill="rgb(243,170,29)" rx="2" ry="2" />
+<text  x="980.87" y="383.5" >_..</text>
+</g>
+<g >
+<title>__libc_start_call_main (3 samples, 3.37%)</title><rect x="10.0" y="501" width="39.8" height="15.0" fill="rgb(247,8,32)" rx="2" ry="2" />
+<text  x="13.00" y="511.5" >__l..</text>
+</g>
+<g >
+<title>malloc_consolidate (1 samples, 1.12%)</title><rect x="1017.6" y="389" width="13.3" height="15.0" fill="rgb(209,44,17)" rx="2" ry="2" />
+<text  x="1020.64" y="399.5" ></text>
+</g>
+<g >
+<title>malloc (1 samples, 1.12%)</title><rect x="1017.6" y="421" width="13.3" height="15.0" fill="rgb(247,81,54)" rx="2" ry="2" />
+<text  x="1020.64" y="431.5" ></text>
+</g>
+<g >
+<title>KitSocketPoll::kitPoll (2 samples, 2.25%)</title><rect x="1057.4" y="485" width="26.5" height="15.0" fill="rgb(214,44,11)" rx="2" ry="2" />
+<text  x="1060.42" y="495.5" >K..</text>
+</g>
+<g >
+<title>ImplFontCache::Invalidate (2 samples, 2.25%)</title><rect x="261.9" y="341" width="26.5" height="15.0" fill="rgb(219,179,51)" rx="2" ry="2" />
+<text  x="264.91" y="351.5" >I..</text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="1163.5" y="373" width="13.2" height="15.0" fill="rgb(212,192,12)" rx="2" ry="2" />
+<text  x="1166.48" y="383.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="1057.4" y="341" width="13.3" height="15.0" fill="rgb(221,168,2)" rx="2" ry="2" />
+<text  x="1060.42" y="351.5" ></text>
+</g>
+<g >
+<title>void std::vector&lt;cpo::uno::Reference&lt;cpo::uno::XReference&gt;, std::allocator&lt;cpo::uno::Reference&lt;cpo::uno::XReference&gt; &gt; &gt;::_M_realloc_insert&lt;cpo::uno::Reference&lt;cpo::uno::XReference&gt; const&amp;&gt; (2 samples, 2.25%)</title><rect x="924.8" y="533" width="26.5" height="15.0" fill="rgb(241,129,4)" rx="2" ry="2" />
+<text  x="927.83" y="543.5" >v..</text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="1057.4" y="325" width="13.3" height="15.0" fill="rgb(224,143,2)" rx="2" ry="2" />
+<text  x="1060.42" y="335.5" ></text>
+</g>
+<g >
+<title>OutputDevice::ImplClearFontData (1 samples, 1.12%)</title><rect x="49.8" y="533" width="13.2" height="15.0" fill="rgb(232,150,31)" rx="2" ry="2" />
+<text  x="52.78" y="543.5" ></text>
+</g>
+<g >
+<title>WebSocketHandler::handleIncomingMessage (8 samples, 8.99%)</title><rect x="248.7" y="437" width="106.0" height="15.0" fill="rgb(211,136,48)" rx="2" ry="2" />
+<text  x="251.65" y="447.5" >WebSocketHan..</text>
+</g>
+<g >
+<title>__handle_mm_fault (1 samples, 1.12%)</title><rect x="1123.7" y="341" width="13.3" height="15.0" fill="rgb(227,155,25)" rx="2" ry="2" />
+<text  x="1126.71" y="351.5" ></text>
+</g>
+<g >
+<title>_int_free (3 samples, 3.37%)</title><rect x="368.0" y="485" width="39.8" height="15.0" fill="rgb(208,187,50)" rx="2" ry="2" />
+<text  x="370.98" y="495.5" >_in..</text>
+</g>
+<g >
+<title>vcl::Window::ImplSetClipFlagOverlapWindows (1 samples, 1.12%)</title><rect x="1123.7" y="421" width="13.3" height="15.0" fill="rgb(231,11,1)" rx="2" ry="2" />
+<text  x="1126.71" y="431.5" ></text>
+</g>
+<g >
+<title>malloc (1 samples, 1.12%)</title><rect x="10.0" y="309" width="13.3" height="15.0" fill="rgb(254,199,52)" rx="2" ry="2" />
+<text  x="13.00" y="319.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="885.1" y="437" width="13.2" height="15.0" fill="rgb(212,164,47)" rx="2" ry="2" />
+<text  x="888.06" y="447.5" ></text>
+</g>
+<g >
+<title>cpo::uno::OWeakRefListener::OWeakRefListener (1 samples, 1.12%)</title><rect x="726.0" y="533" width="13.2" height="15.0" fill="rgb(213,138,17)" rx="2" ry="2" />
+<text  x="728.96" y="543.5" ></text>
+</g>
+<g >
+<title>do_wp_page (2 samples, 2.25%)</title><rect x="977.9" y="357" width="26.5" height="15.0" fill="rgb(213,28,26)" rx="2" ry="2" />
+<text  x="980.87" y="367.5" >d..</text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="487.3" y="389" width="13.3" height="15.0" fill="rgb(238,196,49)" rx="2" ry="2" />
+<text  x="490.30" y="399.5" ></text>
+</g>
+<g >
+<title>__internal_atexit (1 samples, 1.12%)</title><rect x="845.3" y="517" width="13.2" height="15.0" fill="rgb(214,153,3)" rx="2" ry="2" />
+<text  x="848.28" y="527.5" ></text>
+</g>
+<g >
+<title>exc_page_fault (1 samples, 1.12%)</title><rect x="261.9" y="245" width="13.3" height="15.0" fill="rgb(232,60,42)" rx="2" ry="2" />
+<text  x="264.91" y="255.5" ></text>
+</g>
+<g >
+<title>do_wp_page (1 samples, 1.12%)</title><rect x="182.4" y="373" width="13.2" height="15.0" fill="rgb(234,72,5)" rx="2" ry="2" />
+<text  x="185.36" y="383.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="1070.7" y="405" width="13.2" height="15.0" fill="rgb(234,5,35)" rx="2" ry="2" />
+<text  x="1073.67" y="415.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="845.3" y="485" width="13.2" height="15.0" fill="rgb(224,95,40)" rx="2" ry="2" />
+<text  x="848.28" y="495.5" ></text>
+</g>
+<g >
+<title>utl::checkStatusAndNormalizeURL (1 samples, 1.12%)</title><rect x="487.3" y="501" width="13.3" height="15.0" fill="rgb(234,193,33)" rx="2" ry="2" />
+<text  x="490.30" y="511.5" ></text>
+</g>
+<g >
+<title>asm_exc_page_fault (1 samples, 1.12%)</title><rect x="726.0" y="517" width="13.2" height="15.0" fill="rgb(208,111,43)" rx="2" ry="2" />
+<text  x="728.96" y="527.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="1176.7" y="485" width="13.3" height="15.0" fill="rgb(220,163,51)" rx="2" ry="2" />
+<text  x="1179.74" y="495.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="1123.7" y="357" width="13.3" height="15.0" fill="rgb(237,130,19)" rx="2" ry="2" />
+<text  x="1126.71" y="367.5" ></text>
+</g>
+<g >
+<title>drawinglayer::processor2d::CairoPixelProcessor2D::paintBitmapAlpha (1 samples, 1.12%)</title><rect x="1004.4" y="517" width="13.2" height="15.0" fill="rgb(254,215,36)" rx="2" ry="2" />
+<text  x="1007.38" y="527.5" ></text>
+</g>
+<g >
+<title>vcl::Window::ImplSetClipFlagOverlapWindows (1 samples, 1.12%)</title><rect x="1123.7" y="437" width="13.3" height="15.0" fill="rgb(220,76,2)" rx="2" ry="2" />
+<text  x="1126.71" y="447.5" ></text>
+</g>
+<g >
+<title>do_user_addr_fault (1 samples, 1.12%)</title><rect x="1163.5" y="405" width="13.2" height="15.0" fill="rgb(246,21,28)" rx="2" ry="2" />
+<text  x="1166.48" y="415.5" ></text>
+</g>
+<g >
+<title>OutputDevice::ImplInitFontList (1 samples, 1.12%)</title><rect x="63.0" y="533" width="13.3" height="15.0" fill="rgb(237,24,7)" rx="2" ry="2" />
+<text  x="66.03" y="543.5" ></text>
+</g>
+<g >
+<title>destroy_size (1 samples, 1.12%)</title><rect x="248.7" y="277" width="13.2" height="15.0" fill="rgb(237,169,51)" rx="2" ry="2" />
+<text  x="251.65" y="287.5" ></text>
+</g>
+<g >
+<title>handle_mm_fault (1 samples, 1.12%)</title><rect x="712.7" y="453" width="13.3" height="15.0" fill="rgb(245,93,9)" rx="2" ry="2" />
+<text  x="715.70" y="463.5" ></text>
+</g>
+<g >
+<title>hb_face_create_from_file_or_fail_using (1 samples, 1.12%)</title><rect x="421.0" y="533" width="13.3" height="15.0" fill="rgb(243,131,11)" rx="2" ry="2" />
+<text  x="424.01" y="543.5" ></text>
+</g>
+</g>
+</svg>
